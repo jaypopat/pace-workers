@@ -1,0 +1,74 @@
+# pace-workers
+
+A PACE / MOLE Moderator on Cloudflare Workers: anonymous credit budgets ([EC-ACT](https://datatracker.ietf.org/doc/draft-schlesinger-mole-ec-act/)) carried over the [MOLE HTTP transport](https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/), with spent nullifiers stored in SQLite-backed Durable Objects.
+
+It exists to answer practical questions about [PACE](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/) on Workers: what a spend costs in CPU, where the latency comes from, and how the nullifier store should be laid out. It is a prototype, not an implementation of the full drafts.
+
+Live: `https://pace-moderator.incident-agent.workers.dev`
+
+## What it does
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /config` | Moderator public key, credential context, credit size (L = 8), cost per request |
+| `POST /issue` | `Authorization: Mole redeem-0001="", credential-request-0001=…` returns `Mole-Credential: response-0001=…` with 10 credits |
+| `GET /resource` | With no credential: the public baseline, plus an optional `WWW-Authenticate: Mole challenge-0001=…` on the 200 |
+| `GET /resource` + `Authorization: Mole presentation-0001=…` | Verifies the spend, records the nullifier atomically, returns `Mole-Credential: update-0001=…`. A replay gets 409 with the recorded update. `?abuse=1` records an empty update, which ends that credential chain |
+| `POST /recover` | `Authorization: Mole recovery-0001=<nullifier>` returns the recorded update |
+
+Nullifiers live in a Durable Object namespace sharded by nullifier prefix (`SHARD_HEX_CHARS`: 0 = one object, 1 = 16, 2 = 256). Atomicity is only needed per nullifier, so shards never coordinate.
+
+## Results on deployed Workers (2026-11-29)
+
+All checks in `scripts/client.mjs` pass against the deployed Worker:
+- the public baseline is served without a credential
+- issuance works
+- a spend takes the balance from 10 to 9
+- a replay gets 409 with the same update
+- recovery by nullifier works
+- a proof bound to another request gets 401
+- one chain is ended while another keeps spending
+- spending stops at 0 credits
+
+| Measure | Value | Source |
+| --- | --- | --- |
+| CPU per budgeted request (verify + refund) | median 19 ms (18 to 28 ms, n = 12) | `wrangler tail` `cpuTime` on 200 responses |
+| CPU for a rejected proof (verify only) | 28 ms (n = 1) | same |
+| Server time per spend, 256 shards | 192 to 246 ms (medians of three 49-spend runs) | in-Worker timer around verify, refund and DO write |
+| Server time per spend, 1 shard | 23 to 24 ms (medians of two 49-spend runs) | same |
+| Round trip from the client, 1 shard | 75 to 84 ms | client-side median |
+| Client proof time | about 5.6 ms | client-side median, Bun |
+| Presentation size | 1914 base64url characters | |
+
+What the numbers say:
+
+- **A spend costs about 19 ms of CPU**, almost all of it EC-ACT verification and refund signing in pure-JS `@noble/curves`. That is above the Workers Free plan's 10 ms CPU limit per request, so budgeted requests need the Paid plan or a cheaper implementation. Baseline requests without a credential cost about nothing.
+- **Sharding hurts at low volume.** With 256 shards, nearly every spend is the first write to a new Durable Object, and the server time is about 10x higher than with one object. Shard only when one object's write throughput is the bottleneck, and grow the shard count with load.
+- **In-Worker timers can't measure the crypto.** Timers in deployed Workers do not advance during pure computation, so the verify timer reads 0 ms. Use `cpuTime` from Tail events or Workers observability instead.
+
+## What is not real yet
+
+- No Anchor. Issuance is unlimited (`redeem-0001=""`), so there is no per-person or per-account cap.
+- The `challenge-0001` payload is a placeholder (the credential context), not the challenge format from the MOLE protocols draft.
+- The spend context is SHA-256 of `METHOD origin+path`. The MOLE protocols draft defines `ctx_spend` as a hash of the credential challenge; this prototype predates that alignment.
+- Redemptions use one global context, so they would be linkable across Moderators ([MOLE #182](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/182)).
+- The crypto library is experimental and unaudited.
+
+## Run it
+
+```sh
+bun install
+cp .dev.vars.example .dev.vars   # set MOLE_SEED to a long random string
+bun run dev
+bun scripts/client.mjs http://127.0.0.1:8787 40
+```
+
+Deploy with `bun run deploy`, then set the seed: `openssl rand -hex 32 | bunx wrangler secret put MOLE_SEED`.
+
+`act-ts` and `sigma-proofs` are vendored builds of [thibmeu/act-ts](https://github.com/thibmeu/act-ts); see `vendor/README.md`. EC-ACT key derivation needs a 48-byte seed, so the Worker uses SHA-384 of `MOLE_SEED`.
+
+## Related
+
+- [PACE #9](https://github.com/thibmeu/draft-capacity-management/issues/9): composing capacity and permission evidence
+- [MOLE #186](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/186): a distinct header instead of `Authorization`
+- [MOLE #188](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/188): splitting moderation from redemption
