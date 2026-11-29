@@ -12,5 +12,6 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src", "cloudflare.config.ts", "vite.config.ts", ".cloudflare/types"]
+  "include": ["src", "cloudflare.config.ts", "vite.config.ts", ".cloudflare/types"],
+  "exclude": ["src/**/*.test.ts"]
 }

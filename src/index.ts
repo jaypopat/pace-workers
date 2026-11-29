@@ -1,19 +1,23 @@
-import type * as act from "act-ts";
 import {
-  CHALLENGE_HEADER,
-  SPEND_COST,
-  getModeratorKeys,
+  buildChallenge,
+  challengeHeader,
+  getModeratorIdentity,
   issueCredential,
   issueRefundUpdate,
+  parsePresentation,
   publicConfig,
   verifyPresentation,
+  type ModeratorIdentity,
+  type ParsedPresentation,
 } from "./moderator.ts";
-import { formatMole, hex, parseMole, spendContext } from "./mole.ts";
-import { nullifierShard } from "./nullifiers.ts";
+import { b64u, bytesEqual, decodeRecoveryHandle, formatMole, hex, parseMole, type RecoveryHandle } from "./mole.ts";
+import { nullifierSlot } from "./nullifiers.ts";
 
 export { Nullifiers } from "./nullifiers.ts";
 
 const NO_STORE = { "cache-control": "no-store" };
+
+const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 function credentialResponse(
   body: string | null,
@@ -30,97 +34,136 @@ function credentialResponse(
   });
 }
 
-async function handleIssue(req: Request, keyPair: act.KeyPair): Promise<Response> {
+const unauthorized = (req: Request, body: string): Response =>
+  new Response(body, { status: 401, headers: { "www-authenticate": challengeHeader(req.method, req.url) } });
+
+const malformed = (body: string): Response => new Response(body, { status: 400 });
+
+const timingHeaders = (t0: number, verifyMs: number) => ({
+  "x-moderator-verify-ms": verifyMs.toFixed(1),
+  "x-moderator-total-ms": (performance.now() - t0).toFixed(1),
+});
+
+async function handleIssue(
+  req: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  identity: ModeratorIdentity,
+): Promise<Response> {
   const params = parseMole(req.headers.get("authorization"));
+  const recovery = params?.get("recovery-0001");
+  const redeem = params?.get("redeem-0001");
   const request = params?.get("credential-request-0001");
-  if (params?.get("redeem-0001") !== "" || !request) {
-    return new Response("malformed\n", { status: 400 });
+  if (recovery !== undefined && redeem === undefined && request === undefined) {
+    return handleRecovery(env, ctx, identity, recovery);
   }
-  const encodedResponse = await issueCredential(keyPair, request);
-  return credentialResponse(null, { "response-0001": encodedResponse });
+  if (recovery === undefined && redeem === "" && request !== undefined) {
+    return handleIssuance(identity, request);
+  }
+  return malformed("malformed\n");
 }
 
-async function handleRecover(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const key = parseMole(req.headers.get("authorization"))?.get("recovery-0001");
-  if (!key) return new Response(null, { status: 404 });
+async function handleIssuance(identity: ModeratorIdentity, request: string): Promise<Response> {
+  let response: string;
+  try {
+    response = await issueCredential(identity, request);
+  } catch (err) {
+    return malformed(`invalid issuance request: ${errorMessage(err)}\n`);
+  }
+  return credentialResponse(null, { "response-0001": response });
+}
 
-  const update = await nullifierShard(env, ctx, key).lookup(key);
-  if (update === null) return new Response(null, { status: 404 });
-  return credentialResponse(null, { "update-0001": update });
+async function handleRecovery(
+  env: Env,
+  ctx: ExecutionContext,
+  identity: ModeratorIdentity,
+  encodedHandle: string,
+): Promise<Response> {
+  let handle: RecoveryHandle;
+  try {
+    handle = decodeRecoveryHandle(b64u.decode(encodedHandle));
+  } catch (err) {
+    return malformed(`invalid recovery handle: ${errorMessage(err)}\n`);
+  }
+  if (!bytesEqual(handle.keyId, identity.keyId)) return new Response(null, { status: 404 });
+
+  const slot = nullifierSlot(env, ctx, handle.keyId, handle.nullifier);
+  const prior = await slot.shard.lookup(slot.key, hex(handle.presentationDigest));
+  if (prior.status !== "match") return new Response(null, { status: 404 });
+  return credentialResponse(null, { "update-0001": prior.update });
 }
 
 async function handleResource(
   req: Request,
   env: Env,
   ctx: ExecutionContext,
-  keyPair: act.KeyPair,
+  identity: ModeratorIdentity,
 ): Promise<Response> {
   const presentation = parseMole(req.headers.get("authorization"))?.get("presentation-0001");
-  if (!presentation) {
-    return new Response("baseline\n", { headers: { "www-authenticate": CHALLENGE_HEADER } });
+  if (presentation === undefined) {
+    return new Response("baseline\n", { headers: { "www-authenticate": challengeHeader(req.method, req.url) } });
   }
 
   const t0 = performance.now();
-  let verified: act.VerifiedSpend;
+  let parsed: ParsedPresentation;
   try {
-    const context = await spendContext(req.method, req.url);
-    verified = await verifyPresentation(keyPair, presentation, context);
+    parsed = await parsePresentation(identity, presentation);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return new Response(`invalid presentation: ${message}\n`, {
-      status: 401,
-      headers: { "www-authenticate": CHALLENGE_HEADER },
-    });
+    return unauthorized(req, `invalid presentation: ${errorMessage(err)}\n`);
   }
 
-  if (verified.s < SPEND_COST) {
-    return new Response("insufficient spend\n", { status: 403 });
+  const slot = nullifierSlot(env, ctx, identity.keyId, parsed.nullifier);
+  const digest = hex(parsed.presentationDigest);
+  const prior = await slot.shard.lookup(slot.key, digest);
+  if (prior.status === "match") {
+    return credentialResponse("duplicate presentation\n", { "update-0001": prior.update }, {
+      status: 409,
+      headers: timingHeaders(t0, 0),
+    });
   }
-  const verifyMs = performance.now() - t0;
+  if (prior.status === "conflict") return unauthorized(req, "conflicting presentation\n");
+
+  const tVerify = performance.now();
+  const verdict = await verifyPresentation(identity, parsed.spend, buildChallenge(req.method, req.url));
+  if (verdict.status === "amount-mismatch") {
+    return new Response("spend does not match the challenged amounts\n", { status: 403 });
+  }
+  if (verdict.status === "invalid") return unauthorized(req, `invalid presentation: ${verdict.reason}\n`);
+  const verifyMs = performance.now() - tVerify;
 
   const abusive = new URL(req.url).searchParams.get("abuse") === "1";
-  const update = abusive ? "" : await issueRefundUpdate(verified);
-  const key = hex(verified.nullifier);
-  const recorded = await nullifierShard(env, ctx, key).record(key, update);
+  const update = abusive ? "" : await issueRefundUpdate(verdict.verified);
+  const recorded = await slot.shard.record(slot.key, digest, update);
+  const headers = timingHeaders(t0, verifyMs);
 
-  const timingHeaders = {
-    "x-moderator-verify-ms": verifyMs.toFixed(1),
-    "x-moderator-total-ms": (performance.now() - t0).toFixed(1),
-  };
-
-  if (!recorded.fresh) {
-    return credentialResponse("duplicate presentation\n", { "update-0001": recorded.update }, {
-      status: 409,
-      headers: timingHeaders,
-    });
+  switch (recorded.status) {
+    case "replay":
+      return credentialResponse("duplicate presentation\n", { "update-0001": recorded.update }, { status: 409, headers });
+    case "conflict":
+      return unauthorized(req, "conflicting presentation\n");
+    case "fresh":
+      if (abusive) {
+        return credentialResponse("operation refused, chain ended\n", { "update-0001": recorded.update }, {
+          status: 403,
+          headers,
+        });
+      }
+      return credentialResponse("budgeted\n", { "update-0001": recorded.update }, { headers });
   }
-  if (abusive) {
-    return credentialResponse("operation refused, chain ended\n", { "update-0001": recorded.update }, {
-      status: 403,
-      headers: timingHeaders,
-    });
-  }
-  return credentialResponse("budgeted\n", { "update-0001": recorded.update }, { headers: timingHeaders });
 }
 
 export default {
   async fetch(req, env, ctx): Promise<Response> {
     const { pathname } = new URL(req.url);
-    if (pathname === "/recover" && req.method === "POST") {
-      return handleRecover(req, env, ctx);
-    }
-
     if (pathname === "/config") {
-      const keyPair = await getModeratorKeys(env.MOLE_SEED);
-      return Response.json(publicConfig(keyPair), { headers: NO_STORE });
+      const identity = await getModeratorIdentity(env.MOLE_SEED);
+      return Response.json(publicConfig(identity), { headers: NO_STORE });
     }
     if (pathname === "/issue" && req.method === "POST") {
-      const keyPair = await getModeratorKeys(env.MOLE_SEED);
-      return handleIssue(req, keyPair);
+      return handleIssue(req, env, ctx, await getModeratorIdentity(env.MOLE_SEED));
     }
     if (pathname === "/resource") {
-      const keyPair = await getModeratorKeys(env.MOLE_SEED);
-      return handleResource(req, env, ctx, keyPair);
+      return handleResource(req, env, ctx, await getModeratorIdentity(env.MOLE_SEED));
     }
     return new Response("not found\n", { status: 404 });
   },

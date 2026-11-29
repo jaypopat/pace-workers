@@ -1,5 +1,20 @@
 import * as act from "act-ts";
-import { b64u, formatMole, hex, parseMole, spendContext, type ModeratorConfig } from "../src/mole.ts";
+import {
+  b64u,
+  bytesEqual,
+  credentialContextWithWidth,
+  decodeChallenge,
+  encodeChallenge,
+  encodeIssuanceRequest,
+  encodePresentation,
+  encodeRecoveryHandle,
+  formatMole,
+  parseMole,
+  requestContextFor,
+  sha256,
+  spendContextFromChallenge,
+  type ModeratorConfig,
+} from "../src/mole.ts";
 
 interface SpendStats {
   proveMs: number;
@@ -15,7 +30,7 @@ interface SpendResult {
   update: string | undefined;
   next: act.Credential | null;
   presentation: string;
-  nullifier: string;
+  recoveryHandle: Uint8Array;
 }
 
 const NULLIFIER_BYTES = 32;
@@ -37,38 +52,79 @@ async function createModeratorClient(baseUrl: string) {
 
   const params = act.createParams(config.L);
   const pkM = act.decodePublicKey(b64u.decode(config.pk));
-  const epoch = new TextEncoder().encode(config.epoch);
-  const cost = BigInt(config.cost);
+  const keyId = b64u.decode(config.keyId);
+  const credentialContext = new TextEncoder().encode(config.credentialContext);
+  const ctxCred = credentialContextWithWidth(credentialContext, config.L);
+  const resourceUrl = `${baseUrl}/resource`;
+
+  /** Whether a served Challenge asks for the configured amounts and context, bound to GET `url`. */
+  function challengeMatchesConfig(challengeBytes: Uint8Array, url: string): boolean {
+    try {
+      const challenge = decodeChallenge(challengeBytes);
+      return (
+        challenge.spendAmount === BigInt(config.cost) &&
+        challenge.maxTopUp === BigInt(config.maxTopUp) &&
+        bytesEqual(challenge.credentialContext, credentialContext) &&
+        bytesEqual(challenge.requestContext, requestContextFor("GET", url))
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  async function baseline(): Promise<{ status: number; challenge: Uint8Array | undefined }> {
+    const r = await fetch(resourceUrl);
+    const encoded = parseMole(r.headers.get("www-authenticate"))?.get("challenge-0001");
+    return { status: r.status, challenge: encoded === undefined ? undefined : b64u.decode(encoded) };
+  }
+
+  /** The same Challenge with its request_context bound to GET `url` instead. */
+  const rebindChallenge = (challengeBytes: Uint8Array, url: string): Uint8Array =>
+    encodeChallenge({ ...decodeChallenge(challengeBytes), requestContext: requestContextFor("GET", url) });
 
   async function issue(): Promise<act.Credential> {
     const { state, request } = await act.issueRequest(params);
+    const issuanceRequest = encodeIssuanceRequest({
+      truncatedKeyId: keyId.at(-1)!,
+      credentialContext,
+      request: act.encodeIssueRequest(request),
+    });
     const r = await fetch(`${baseUrl}/issue`, {
       method: "POST",
-      headers: moleHeader({
-        "redeem-0001": "",
-        "credential-request-0001": b64u.encode(act.encodeIssueRequest(request)),
-      }),
+      headers: moleHeader({ "redeem-0001": "", "credential-request-0001": b64u.encode(issuanceRequest) }),
     });
     const encoded = credentialParam(r, "response-0001");
-    if (!encoded) throw new Error(`issuance failed with ${r.status}`);
-    return act.finalizeIssue(params, pkM, epoch, state, act.decodeIssueResponse(params, b64u.decode(encoded)));
+    if (!encoded) throw new Error(`issuance failed with ${r.status}: ${await r.text()}`);
+    return act.finalizeIssue(params, pkM, ctxCred, state, act.decodeIssueResponse(params, b64u.decode(encoded)));
   }
+
+  const proveSpend = async (credential: act.Credential, challengeBytes: Uint8Array) => {
+    const { spendAmount, maxTopUp } = decodeChallenge(challengeBytes);
+    const ctxSpend = await spendContextFromChallenge(challengeBytes);
+    return act.proveSpend(params, credential, ctxCred, spendAmount, maxTopUp, ctxSpend);
+  };
 
   async function spend(
     credential: act.Credential,
-    opts: { query?: string; bindPath?: string; stats?: SpendStats[] } = {},
+    challengeBytes: Uint8Array,
+    opts: { query?: string; stats?: SpendStats[] } = {},
   ): Promise<SpendResult> {
-    const { query = "", bindPath = "/resource", stats } = opts;
-    const context = await spendContext("GET", `${baseUrl}${bindPath}`);
+    const { query = "", stats } = opts;
 
     let t0 = performance.now();
-    const { state, proof } = await act.proveSpend(params, credential, epoch, cost, 0n, context);
+    const { state, proof } = await proveSpend(credential, challengeBytes);
     const proveMs = elapsed(t0);
-    const encodedBytes = act.encodeSpend(proof);
-    const presentation = b64u.encode(encodedBytes);
+    const spendBytes = act.encodeSpend(proof);
+    const presentationBytes = encodePresentation({ keyId, spend: spendBytes });
+    const presentation = b64u.encode(presentationBytes);
+    const recoveryHandle = encodeRecoveryHandle({
+      keyId,
+      nullifier: spendBytes.subarray(0, NULLIFIER_BYTES),
+      presentationDigest: await sha256(presentationBytes),
+    });
 
     t0 = performance.now();
-    const r = await fetch(`${baseUrl}/resource${query}`, {
+    const r = await fetch(`${resourceUrl}${query}`, {
       headers: moleHeader({ "presentation-0001": presentation }),
     });
     const rttMs = elapsed(t0);
@@ -86,32 +142,30 @@ async function createModeratorClient(baseUrl: string) {
     let next: act.Credential | null = null;
     if (update) {
       t0 = performance.now();
-      next = await act.finalizeRefund(params, pkM, epoch, state, act.decodeRefund(params, b64u.decode(update)));
+      next = await act.finalizeRefund(params, pkM, ctxCred, state, act.decodeRefund(params, b64u.decode(update)));
       sample.finalizeMs = elapsed(t0);
     }
 
-    return {
-      status: r.status,
-      update,
-      next,
-      presentation,
-      nullifier: hex(encodedBytes.subarray(0, NULLIFIER_BYTES)),
-    };
+    return { status: r.status, update, next, presentation, recoveryHandle };
   }
 
   return {
-    baseline: () => fetch(`${baseUrl}/resource`),
+    resourceUrl,
+    baseline,
+    challengeMatchesConfig,
+    rebindChallenge,
     replay: (presentation: string) =>
-      fetch(`${baseUrl}/resource`, { headers: moleHeader({ "presentation-0001": presentation }) }),
-    recover: (nullifier: string) =>
-      fetch(`${baseUrl}/recover`, { method: "POST", headers: moleHeader({ "recovery-0001": nullifier }) }),
-    canProveSpend: async (credential: act.Credential): Promise<boolean> => {
-      const context = await spendContext("GET", `${baseUrl}/resource`);
-      return act.proveSpend(params, credential, epoch, cost, 0n, context).then(
+      fetch(resourceUrl, { headers: moleHeader({ "presentation-0001": presentation }) }),
+    recover: (recoveryHandle: Uint8Array) =>
+      fetch(`${baseUrl}/issue`, {
+        method: "POST",
+        headers: moleHeader({ "recovery-0001": b64u.encode(recoveryHandle) }),
+      }),
+    canProveSpend: (credential: act.Credential, challengeBytes: Uint8Array): Promise<boolean> =>
+      proveSpend(credential, challengeBytes).then(
         () => true,
         () => false,
-      );
-    },
+      ),
     issue,
     spend,
   };
@@ -141,15 +195,20 @@ async function main() {
 
   const baseline = await client.baseline();
   check(
-    "public baseline served without a credential",
-    baseline.status === 200 && parseMole(baseline.headers.get("www-authenticate"))?.has("challenge-0001") === true,
+    "public baseline served with a challenge matching /config",
+    baseline.status === 200 &&
+      baseline.challenge !== undefined &&
+      client.challengeMatchesConfig(baseline.challenge, client.resourceUrl),
+    `status ${baseline.status}`,
   );
+  if (!baseline.challenge) throw new Error("expected challenge-0001 on the baseline");
+  const challenge = baseline.challenge;
 
   let credA = await client.issue();
   let credB = await client.issue();
   check("issued two credentials", credA.c === 10n && credB.c === 10n, `A=${credA.c} B=${credB.c}`);
 
-  const first = await client.spend(credA);
+  const first = await client.spend(credA, challenge);
   check("A spend accepted, balance 10 -> 9", first.status === 200 && first.next?.c === 9n, `status ${first.status}, c=${first.next?.c}`);
   if (!first.next) throw new Error("expected refreshed credential for A");
   credA = first.next;
@@ -158,43 +217,55 @@ async function main() {
   check(
     "replayed presentation rejected with 409 + same update",
     replay.status === 409 && credentialParam(replay, "update-0001") === first.update,
+    `status ${replay.status}`,
   );
 
-  const recovered = await client.recover(first.nullifier);
+  const recovered = await client.recover(first.recoveryHandle);
   check(
     "recovery returns the recorded update",
     recovered.status === 200 && credentialParam(recovered, "update-0001") === first.update,
+    `status ${recovered.status}`,
   );
 
-  const wrongBinding = await client.spend(credA, { bindPath: "/elsewhere" });
+  const tamperedHandle = first.recoveryHandle.slice();
+  tamperedHandle[tamperedHandle.length - 1] = tamperedHandle.at(-1)! ^ 0x01;
+  const tampered = await client.recover(tamperedHandle);
+  check(
+    "recovery with a wrong presentation digest gets 404 without Mole-Credential",
+    tampered.status === 404 && !tampered.headers.has("mole-credential"),
+    `status ${tampered.status}`,
+  );
+
+  const elsewhere = client.rebindChallenge(challenge, `${baseUrl}/elsewhere`);
+  const wrongBinding = await client.spend(credA, elsewhere);
   check("proof bound to another request is rejected (401)", wrongBinding.status === 401 && !wrongBinding.update, `status ${wrongBinding.status}`);
   credA = await client.issue();
 
-  const abused = await client.spend(credA, { query: "?abuse=1" });
+  const abused = await client.spend(credA, challenge, { query: "?abuse=1" });
   check(
     "abusive spend ends A chain (empty update-0001)",
     abused.status === 403 && abused.update === "" && abused.next === null,
     `status ${abused.status}`,
   );
 
-  const afterBan = await client.spend(credB);
+  const afterBan = await client.spend(credB, challenge);
   check("B independent budget still works after A ban", afterBan.status === 200 && afterBan.next?.c === 9n, `status ${afterBan.status}, c=${afterBan.next?.c}`);
   if (!afterBan.next) throw new Error("expected refreshed credential for B");
   credB = afterBan.next;
 
   const stats: SpendStats[] = [];
   for (let i = 0; i < 9; i++) {
-    const res = await client.spend(credB, { stats });
+    const res = await client.spend(credB, challenge, { stats });
     if (res.status !== 200 || !res.next) throw new Error(`unexpected ${res.status} while draining B`);
     credB = res.next;
   }
-  const exhausted = !(await client.canProveSpend(credB));
+  const exhausted = !(await client.canProveSpend(credB, challenge));
   check("budget exhausted at 0, no further spend provable", credB.c === 0n && exhausted, `c=${credB.c}`);
 
   let credC = await client.issue();
   for (let i = 0; i < timingSpends; i++) {
     if (credC.c === 0n) credC = await client.issue();
-    const res = await client.spend(credC, { stats });
+    const res = await client.spend(credC, challenge, { stats });
     if (res.status !== 200 || !res.next) throw new Error(`unexpected ${res.status} during timing run`);
     credC = res.next;
   }

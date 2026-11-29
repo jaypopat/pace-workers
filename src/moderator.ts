@@ -1,52 +1,128 @@
 import * as act from "act-ts";
-import { b64u, formatMole, type ModeratorConfig } from "./mole.ts";
+import {
+  b64u,
+  bytesEqual,
+  credentialContextWithWidth,
+  decodeIssuanceRequest,
+  decodePresentation,
+  encodeChallenge,
+  formatMole,
+  requestContextFor,
+  sha256,
+  spendContextFromChallenge,
+  type ModeratorConfig,
+} from "./mole.ts";
 
-const CREDIT_BITS = 8;
-const EPOCH_LABEL = "pace-demo.example/credits/2026-11";
-const EPOCH = new TextEncoder().encode(EPOCH_LABEL);
-const INITIAL_CREDITS = 10n;
-
-export const SPEND_COST = 1n;
-export const CHALLENGE_HEADER = formatMole({ "challenge-0001": b64u.encode(EPOCH) });
-
-const params = act.createParams(CREDIT_BITS);
 const encoder = new TextEncoder();
 
-let cachedKeys: { seed: string; promise: Promise<act.KeyPair> } | undefined;
+const CREDIT_BITS = 8;
+const CREDENTIAL_CONTEXT_LABEL = "pace-demo.example/credits/2026-11";
+const CREDENTIAL_CONTEXT = encoder.encode(CREDENTIAL_CONTEXT_LABEL);
+const CTX_CRED = credentialContextWithWidth(CREDENTIAL_CONTEXT, CREDIT_BITS);
+const INITIAL_CREDITS = 10n;
+const SPEND_COST = 1n;
+const MAX_TOP_UP = 0n;
+const NULLIFIER_BYTES = 32;
 
-export function getModeratorKeys(seed: string): Promise<act.KeyPair> {
-  if (cachedKeys?.seed !== seed) {
-    // EC-ACT key derivation requires a 48-byte seed; SHA-384 produces 48 bytes.
-    const promise = crypto.subtle
-      .digest("SHA-384", encoder.encode(seed))
-      .then((digest) => act.deriveKeys(params, new Uint8Array(digest), "pace-demo"));
-    cachedKeys = { seed, promise };
-  }
-  return cachedKeys.promise;
+const params = act.createParams(CREDIT_BITS);
+
+export interface ModeratorIdentity {
+  keyPair: act.KeyPair;
+  keyId: Uint8Array;
+  truncatedKeyId: number;
 }
 
-export function publicConfig(keyPair: act.KeyPair): ModeratorConfig {
+export interface ParsedPresentation {
+  spend: act.SpendMessage;
+  nullifier: Uint8Array;
+  presentationDigest: Uint8Array;
+}
+
+export type SpendVerdict =
+  | { status: "verified"; verified: act.VerifiedSpend }
+  | { status: "amount-mismatch" }
+  | { status: "invalid"; reason: string };
+
+let cachedIdentity: { seed: string; promise: Promise<ModeratorIdentity> } | undefined;
+
+export function getModeratorIdentity(seed: string): Promise<ModeratorIdentity> {
+  if (cachedIdentity?.seed !== seed) {
+    cachedIdentity = { seed, promise: deriveIdentity(seed) };
+  }
+  return cachedIdentity.promise;
+}
+
+async function deriveIdentity(seed: string): Promise<ModeratorIdentity> {
+  // EC-ACT key derivation requires a 48-byte seed; SHA-384 produces 48 bytes.
+  const digest = await crypto.subtle.digest("SHA-384", encoder.encode(seed));
+  const keyPair = await act.deriveKeys(params, new Uint8Array(digest), "pace-demo");
+  const keyId = await sha256(act.encodePublicKey(keyPair.pkM));
+  return { keyPair, keyId, truncatedKeyId: keyId.at(-1)! };
+}
+
+export function publicConfig(identity: ModeratorIdentity): ModeratorConfig {
   return {
-    pk: b64u.encode(act.encodePublicKey(keyPair.pkM)),
-    epoch: EPOCH_LABEL,
+    pk: b64u.encode(act.encodePublicKey(identity.keyPair.pkM)),
+    keyId: b64u.encode(identity.keyId),
+    credentialContext: CREDENTIAL_CONTEXT_LABEL,
     L: CREDIT_BITS,
     cost: Number(SPEND_COST),
+    maxTopUp: Number(MAX_TOP_UP),
   };
 }
 
-export async function issueCredential(keyPair: act.KeyPair, encodedRequest: string): Promise<string> {
-  const request = act.decodeIssueRequest(b64u.decode(encodedRequest));
-  const response = await act.issueResponse(params, keyPair.skM, EPOCH, INITIAL_CREDITS, request);
+export function buildChallenge(method: string, url: string): Uint8Array {
+  return encodeChallenge({
+    spendAmount: SPEND_COST,
+    maxTopUp: MAX_TOP_UP,
+    credentialContext: CREDENTIAL_CONTEXT,
+    requestContext: requestContextFor(method, url),
+  });
+}
+
+export const challengeHeader = (method: string, url: string): string =>
+  formatMole({ "challenge-0001": b64u.encode(buildChallenge(method, url)) });
+
+export async function issueCredential(identity: ModeratorIdentity, encodedIssuanceRequest: string): Promise<string> {
+  const issuance = decodeIssuanceRequest(b64u.decode(encodedIssuanceRequest));
+  if (issuance.truncatedKeyId !== identity.truncatedKeyId) {
+    throw new Error(`no active key with truncated_key_id ${issuance.truncatedKeyId}`);
+  }
+  if (!bytesEqual(issuance.credentialContext, CREDENTIAL_CONTEXT)) {
+    throw new Error("credential_context is not the one this key issues under");
+  }
+  const request = act.decodeIssueRequest(issuance.request);
+  const response = await act.issueResponse(params, identity.keyPair.skM, CTX_CRED, INITIAL_CREDITS, request);
   return b64u.encode(act.encodeIssueResponse(response));
 }
 
-export async function verifyPresentation(
-  keyPair: act.KeyPair,
+export async function parsePresentation(
+  identity: ModeratorIdentity,
   encodedPresentation: string,
-  context: Uint8Array,
-): Promise<act.VerifiedSpend> {
-  const spend = act.decodeSpend(params, b64u.decode(encodedPresentation));
-  return act.verifySpend(params, keyPair.skM, EPOCH, context, spend);
+): Promise<ParsedPresentation> {
+  const rawBytes = b64u.decode(encodedPresentation);
+  const { keyId, spend: spendBytes } = decodePresentation(rawBytes);
+  if (!bytesEqual(keyId, identity.keyId)) throw new Error("key_id names no active key");
+  return {
+    spend: act.decodeSpend(params, spendBytes),
+    nullifier: spendBytes.subarray(0, NULLIFIER_BYTES),
+    presentationDigest: await sha256(rawBytes),
+  };
+}
+
+export async function verifyPresentation(
+  identity: ModeratorIdentity,
+  spend: act.SpendMessage,
+  challengeBytes: Uint8Array,
+): Promise<SpendVerdict> {
+  if (spend.s !== SPEND_COST || spend.a !== MAX_TOP_UP) return { status: "amount-mismatch" };
+  const ctxSpend = await spendContextFromChallenge(challengeBytes);
+  try {
+    const verified = await act.verifySpend(params, identity.keyPair.skM, CTX_CRED, ctxSpend, spend);
+    return { status: "verified", verified };
+  } catch (err) {
+    return { status: "invalid", reason: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 export async function issueRefundUpdate(verified: act.VerifiedSpend): Promise<string> {
