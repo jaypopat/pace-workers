@@ -3,18 +3,23 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "types": "wrangler types",
-    "typecheck": "tsc --noEmit",
-    "client": "bun scripts/client.mjs"
+    "postinstall": "bun run build:deps",
+    "build:deps": "bun install --cwd deps/act-ts --no-save && bun run --cwd deps/act-ts build",
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "types": "cf workers types",
+    "typecheck": "cf workers types && tsc -p . && tsc -p scripts",
+    "client": "bun scripts/client.ts"
   },
   "dependencies": {
-    "act-ts": "file:vendor/act-ts",
-    "sigma-proofs": "file:vendor/sigma-proofs"
+    "act-ts": "link:deps/act-ts/packages/act-ts"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
-    "wrangler": "4.169.1"
+    "@cloudflare/vite-plugin": "2.0.0-rc.7",
+    "@types/bun": "1.4.5",
+    "cf": "1.0.0-rc.6",
+    "typescript": "7.0.2",
+    "vite": "8.4.0"
   }
 }

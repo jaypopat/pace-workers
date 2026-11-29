@@ -1,13 +1,16 @@
 {
   "compilerOptions": {
-    "target": "es2022",
-    "module": "es2022",
+    "target": "esnext",
+    "module": "esnext",
     "moduleResolution": "bundler",
-    "lib": ["es2023"],
-    "types": ["./worker-configuration.d.ts"],
+    "lib": ["esnext"],
+    "types": [],
     "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src"]
+  "include": ["src", "cloudflare.config.ts", "vite.config.ts", ".cloudflare/types"]
 }

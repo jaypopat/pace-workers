@@ -1,0 +1,3 @@
+[submodule "deps/act-ts"]
+	path = deps/act-ts
+	url = https://github.com/thibmeu/act-ts

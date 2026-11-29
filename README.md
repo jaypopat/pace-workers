@@ -20,7 +20,7 @@ Nullifiers live in a Durable Object namespace sharded by nullifier prefix (`SHAR
 
 ## Results on deployed Workers (2026-11-29)
 
-All checks in `scripts/client.mjs` pass against the deployed Worker:
+All checks in `scripts/client.ts` pass against the deployed Worker:
 - the public baseline is served without a credential
 - issuance works
 - a spend takes the balance from 10 to 9
@@ -57,15 +57,18 @@ What the numbers say:
 ## Run it
 
 ```sh
+git submodule update --init
 bun install
 cp .dev.vars.example .dev.vars   # set MOLE_SEED to a long random string
-bun run dev
-bun scripts/client.mjs http://127.0.0.1:8787 40
+bun run dev                      # cf dev, on http://localhost:5173
+bun run client http://localhost:5173 40
 ```
 
-Deploy with `bun run deploy`, then set the seed: `openssl rand -hex 32 | bunx wrangler secret put MOLE_SEED`.
+Deploy with `bun run deploy`. To set or rotate the seed, pass it with the deploy: `printf 'MOLE_SEED=%s\n' "$(openssl rand -hex 32)" > .secrets.env && bun run deploy --secrets-file .secrets.env`. Rotating the seed invalidates every issued credential.
 
-`act-ts` and `sigma-proofs` are vendored builds of [thibmeu/act-ts](https://github.com/thibmeu/act-ts); see `vendor/README.md`. EC-ACT key derivation needs a 48-byte seed, so the Worker uses SHA-384 of `MOLE_SEED`.
+Tooling: Bun installs packages and runs the client. `cf` (configured by `cloudflare.config.ts`, bundled by Vite) runs dev, build and deploy under Node, because `cf` can't load its config on Bun. `bun run typecheck` regenerates `.cloudflare/types` and checks the Worker and the client separately, since they target different runtimes. The Worker reaches its Durable Object through `ctx.exports.Nullifiers`, so the class needs no binding.
+
+`act-ts` and `sigma-proofs` come from the [thibmeu/act-ts](https://github.com/thibmeu/act-ts) submodule at `deps/act-ts` (neither package is published to npm). `bun install` builds the submodule into its gitignored `dist/` directory via `postinstall` and symlinks `act-ts` with `link:`. EC-ACT key derivation needs a 48-byte seed, so the Worker uses SHA-384 of `MOLE_SEED`.
 
 ## Related
 
