@@ -72,7 +72,9 @@ export class Nullifiers extends DurableObject {
 }
 
 // Shard by nullifier prefix: atomicity is per nullifier, so shards never need to coordinate.
-const shard = (env: Env, k: string) => env.NULLIFIERS.get(env.NULLIFIERS.idFromName(`n-${k.slice(0, 2)}`));
+// SHARD_HEX_CHARS: 0 = one Durable Object, 1 = 16 shards, 2 = 256 shards.
+const shard = (env: Env, k: string) =>
+  env.NULLIFIERS.get(env.NULLIFIERS.idFromName(`n-${k.slice(0, Number(env.SHARD_HEX_CHARS ?? '2'))}`));
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {

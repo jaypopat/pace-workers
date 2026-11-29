@@ -4,6 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-29",
   "observability": { "enabled": true },
+  "vars": { "SHARD_HEX_CHARS": "0" },
   "durable_objects": { "bindings": [{ "name": "NULLIFIERS", "class_name": "Nullifiers" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Nullifiers"] }]
 }
