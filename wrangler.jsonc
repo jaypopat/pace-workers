@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pace-moderator",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-29",
+  "observability": { "enabled": true },
+  "durable_objects": { "bindings": [{ "name": "NULLIFIERS", "class_name": "Nullifiers" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Nullifiers"] }]
+}
