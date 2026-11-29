@@ -20,31 +20,44 @@ Nullifiers live in a Durable Object namespace sharded by nullifier prefix (`SHAR
 
 ## Results on deployed Workers (2026-11-29)
 
-These results were measured at commit `00b997a`, before the wire formats followed the -01 drafts. Every check that `scripts/client.ts` ran then passed against the deployed Worker:
-- the public baseline is served without a credential
-- issuance works
-- a spend takes the balance from 10 to 9
-- a replay gets 409 with the same update
-- recovery by nullifier works
-- a proof bound to another request gets 401
-- one chain is ended while another keeps spending
-- spending stops at 0 credits
+Deployed numbers below come from the Workers Paid deployment before the `-01` wire alignment (which adds a pre-verify Durable Object lookup and a 32-byte `key_id`, taking presentation size from 1914 to 1956 base64url characters).
 
 | Measure | Value | Source |
 | --- | --- | --- |
-| CPU per budgeted request (verify + refund) | median 19 ms (18 to 28 ms, n = 12) | `wrangler tail` `cpuTime` on 200 responses |
-| CPU for a rejected proof (verify only) | 28 ms (n = 1) | same |
-| Server time per spend, 256 shards | 192 to 246 ms (medians of three 49-spend runs) | in-Worker timer around verify, refund and DO write |
-| Server time per spend, 1 shard | 23 to 24 ms (medians of two 49-spend runs) | same |
+| CPU per budgeted `/resource` (1 shard, n = 102) | p50 18 ms, p95 33 ms, max 46 ms | Workers Observability `$workers.cpuTimeMs` |
+| Wall time per budgeted `/resource` (1 shard, n = 102) | p50 41 ms, p95 70 ms | Workers Observability `$workers.wallTimeMs` |
+| CPU per budgeted `/resource` (256 shards, n = 153) | p50 25 ms, p95 48 ms, max 59 ms | Workers Observability `$workers.cpuTimeMs` |
+| Wall time per budgeted `/resource` (256 shards, n = 153) | p50 258 ms, p95 381 ms | Workers Observability `$workers.wallTimeMs` |
+| CPU for `/issue` (n = 35) | p50 5 ms, p95 82 ms, max 86 ms | Workers Observability `$workers.cpuTimeMs` |
+| CPU for rejected `/resource` 401 (n = 5) | p50 31 ms, p95 53 ms | Workers Observability `$workers.cpuTimeMs` |
+| Durable Object SQLite CPU (n = 11) | p50 1 ms, p95 2 ms | Workers Observability (`durableObject`) |
 | Round trip from the client, 1 shard | 75 to 84 ms | client-side median |
-| Client proof time | about 5.6 ms | client-side median, Bun |
-| Presentation size | 1914 base64url characters | |
+| Presentation size (`L = 8`, with `key_id`) | 1956 base64url chars (1467 bytes) | `scripts/client.ts` |
+
+### Where the CPU goes
+
+Local profiling in `workerd`, Bun 1.4.4, and Node 24.11.1 (same 16-core Linux host, 3 to 5 warmup spends) corrects an earlier assumption in this repo:
+
+- **`workerd` does not fall back to pure-JS `@noble/curves`.** `sigma-proofs` (`webcrypto.ts`) runs its WebCrypto ECDH scalar multiplication path in `workerd` with zero errors. Disabling WebCrypto makes `workerd` about 2x slower (17 ms vs 8 ms verify at `L = 8`).
+- **One budgeted spend makes 242 WebCrypto calls at `L = 8`.** `verifySpend` makes 226 calls (63 `importKey`, 35 `exportKey`, 128 `deriveBits`) and takes about 90% of server crypto CPU. `issueRefund` makes 16 calls (8 `importKey`, 4 `exportKey`, 4 `deriveBits`) and takes about 10%. Decoding and encoding are under 4%.
+- **CPU time matches across runtimes, while wall time hides threadpool parallelism.** At `L = 8` (`n = 40`):
+  - Bun WebCrypto: `verify + refund` is 4.09 ms wall, 16.50 ms CPU (`proveSpend` is 5.14 ms wall, 16.67 ms CPU).
+  - Node WebCrypto: `verify + refund` is 9.56 ms wall, 19.55 ms CPU (`proveSpend` is 10.40 ms wall, 19.44 ms CPU).
+  - Local `workerd` WebCrypto (`n = 15`): `verify` is 8 ms (range 7 to 12 ms), `refund` is 1 ms. Pure-JS noble in `workerd`: `verify` is 17 ms (range 16 to 18 ms), `refund` is 2 ms.
+  - Deployed Workers run single-threaded per isolate, so the 18 ms deployed `cpuTimeMs` matches Node's 19.55 ms and Bun's 16.50 ms CPU time.
+- **Cost scales linearly with `L` in local `workerd` (`n = 15`):**
+
+| `L` | SpendMessage bytes | `verifySpend` WebCrypto calls (`import`/`export`/`derive`) | `workerd` WebCrypto verify | `workerd` noble verify |
+| --- | --- | --- | --- | --- |
+| 8 | 1435 | 226 (63 / 35 / 128) | 8 ms (7 to 12) | 17 ms (16 to 18) |
+| 16 | 2467 | 386 (103 / 59 / 224) | 14 ms (14 to 16) | 28 ms (27 to 30) |
+| 32 | 4531 | 706 (183 / 107 / 416) | 26 ms (26 to 28) | 51 ms (49 to 54) |
 
 What the numbers say:
 
-- **A spend costs about 19 ms of CPU**, almost all of it EC-ACT verification and refund signing in pure-JS `@noble/curves`. That is above the Workers Free plan's 10 ms CPU limit per request, so budgeted requests need the Paid plan or a cheaper implementation. Baseline requests without a credential cost about nothing.
-- **Sharding hurts at low volume.** With 256 shards, nearly every spend is the first write to a new Durable Object, and the server time is about 10x higher than with one object. Shard only when one object's write throughput is the bottleneck, and grow the shard count with load.
-- **In-Worker timers can't measure the crypto.** Timers in deployed Workers do not advance during pure computation, so the verify timer reads 0 ms. Use `cpuTime` from Tail events or Workers observability instead.
+- **Budgeted spends exceed the Workers Free plan's 10 ms CPU limit even on WebCrypto.** At `L = 8`, deployed `cpuTimeMs` is 18 ms p50 and 33 ms p95 on Workers Paid. Cutting below 10 ms on Workers requires fewer JS-to-BoringSSL crossings or a native/WASM P-256 multi-scalar multiplication primitive rather than 242 individual WebCrypto calls.
+- **Sharding hurts at low volume.** With 256 shards, nearly every spend hits a cold Durable Object, taking wall time from 41 ms p50 to 258 ms p50 (and 70 ms p95 to 381 ms p95). Shard only when one object's write throughput is the bottleneck.
+- **In-Worker timers hide both JS and WebCrypto CPU.** In deployed Workers, `performance.now()` did not advance across `verifySpend` or `issueRefund` (verify timer read 0 ms), so the earlier 23 ms in-Worker server timer measured only the Durable Object RPC. True Worker wall time (`$workers.wallTimeMs`) is 41 ms p50 (18 ms crypto CPU plus about 23 ms DO RPC).
 
 ## What is not real yet
 
