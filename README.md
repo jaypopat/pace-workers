@@ -16,6 +16,8 @@ Live: `https://pace-moderator.incident-agent.workers.dev`
 | `GET /resource` | With no credential: the public baseline, plus `WWW-Authenticate: Mole challenge-0001=…` on the 200. The challenge is the EC-ACT Challenge: spend amount 1, top-up 0, the credential context, and a request context of `METHOD origin+path` |
 | `GET /resource` + `Authorization: Mole presentation-0001=…` | Takes a PresentationAndUpdate (`key_id` plus SpendMessage). A byte-identical replay gets 409 with the recorded update, without verifying again. Other octets under a recorded nullifier get 401. Amounts that differ from the challenge get 403. Otherwise it verifies the spend against `ctx_spend = SHA-256(challenge)`, records the result atomically, and returns `Mole-Credential: update-0001=…`. `?abuse=1` records an empty update, which ends that credential chain |
 
+The same Worker serves a demo page at `/` (`index.html` and `web/`). It runs the `act-ts` client in the browser and spends real credits against this Moderator: issue, spend, replay, misbehave and recover. The Poppy step shows the header sizes measured by `scripts/poppy-probe.ts`; it does not run Poppy in the browser.
+
 Nullifiers live in a Durable Object namespace sharded by nullifier prefix (`SHARD_HEX_CHARS`: 0 = one object, 1 = 16, 2 = 256). Each row is keyed by `key_id:nullifier` and holds the presentation digest and the recorded update. Atomicity is only needed per nullifier, so shards never coordinate.
 
 ## Results on deployed Workers (2026-11-30)
@@ -111,7 +113,7 @@ git submodule update --init
 bun install
 cp .dev.vars.example .dev.vars   # set MOLE_SEED to a long random string
 bun test                         # wire codec unit tests (test/*.test.ts)
-bun run dev                      # cf dev, on http://localhost:5173
+bun run dev                      # cf dev, on http://localhost:5173 (the demo page is at /)
 bun run client http://localhost:5173 40
 bun run poppy http://localhost:5173    # Poppy + MOLE probe (scripts/poppy-probe.ts)
 ```

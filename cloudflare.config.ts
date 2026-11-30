@@ -7,6 +7,7 @@ export default defineConfig({
     compatibilityDate: "2026-11-29",
     entrypoint,
     observability: { enabled: true },
+    assets: { notFoundHandling: "none" },
     env: {
       MOLE_SEED: bindings.secret(),
       SHARD_HEX_CHARS: bindings.text("0"),
