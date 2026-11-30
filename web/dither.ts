@@ -7,7 +7,7 @@ const BAYER_8 = [
 ];
 const bayer = (x: number, y: number) => (BAYER_8[(y & 7) * 8 + (x & 7)]! + 0.5) / 64;
 const ink = () => getComputedStyle(document.documentElement).getPropertyValue("--ink").trim();
-export const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function paint(canvas: HTMLCanvasElement, n: number, mask: Mask) {
   canvas.width = canvas.height = n;
@@ -65,8 +65,6 @@ export function revealTile(canvas: HTMLCanvasElement, bytes: Uint8Array, n: numb
   return dissolve(canvas, n, new Uint8Array(n * n), bitsMask(bytes, n), 420);
 }
 
-export const xorBytes = (a: Uint8Array, b: Uint8Array) => a.map((x, i) => x ^ b[i]!);
-export const popcount = (bytes: Uint8Array) => bytes.reduce((sum, x) => sum + x.toString(2).replaceAll("0", "").length, 0);
 
 // A coin is a dithered disc. A spent coin keeps only a dotted outline.
 const COIN = 13;

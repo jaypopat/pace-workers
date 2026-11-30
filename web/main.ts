@@ -1,306 +1,135 @@
-import { bitTile, popcount, xorBytes } from "./dither.ts";
-import { startStreams } from "./hero.ts";
-import { connect, POPPY_HEADERS, POPPY_SPLIT, POPPY_TOTAL_BYTES, type Exchange, type Kind, type Session } from "./protocol.ts";
-import { createLedger, createStage, createWallet, type Beat } from "./stage.ts";
+import { bitTile, createCoin, revealTile } from "./dither.ts";
+import { connect, type Exchange, type Session } from "./protocol.ts";
 
-interface Step {
-  kind: Kind;
-  title: string;
-  action: string;
-  intro: string;
-  outcome(e: Exchange): string;
-}
+type Fact = "Itinerary" | "Party" | "Access" | "Food" | "Health" | "Spending";
 
-const STEPS: readonly Step[] = [
-  {
-    kind: "issue",
-    title: "Get credits",
-    action: "Get 10 credits",
-    intro: "Your browser asks the Moderator for credits. The Moderator signs them blind, so it can't recognize them when you spend them.",
-    outcome: (e) => `You hold ${e.balance} credits. The Moderator signed them without ever seeing them.`,
-  },
-  {
-    kind: "spend",
-    title: "Spend one",
-    action: "Spend 1 credit",
-    intro: "Your browser builds a zero-knowledge proof that it has credit left. The proof doesn't reveal which credential it is or how many credits remain.",
-    outcome: (e) =>
-      e.status === 200
-        ? `Your browser built the proof in ${e.proveMs?.toFixed(0)} ms, and the Moderator accepted it. The Moderator wrote one nullifier to its ledger and sent back a refund worth ${e.balance} credits.`
-        : `The Moderator refused the spend with ${e.status}.`,
-  },
-  {
-    kind: "spend",
-    title: "Compare",
-    action: "Spend another",
-    intro: "Spend once more, then compare the two nullifiers in the ledger. If they shared a pattern, the site could tell both spends came from you.",
-    outcome: () => "",
-  },
-  {
-    kind: "replay",
-    title: "Replay",
-    action: "Send the same proof again",
-    intro: "Someone who copies a request might try to spend the same proof twice.",
-    outcome: (e) =>
-      e.status === 409
-        ? "Rejected with 409. The ledger already had this nullifier, so the Moderator answered without checking the proof again. Your balance didn't change."
-        : `Unexpected status ${e.status}.`,
-  },
-  {
-    kind: "abuse",
-    title: "Misbehave",
-    action: "Misbehave",
-    intro: "Now pretend the site decides this request is abuse. In this demo your browser flags itself, so you can see what happens.",
-    outcome: () =>
-      "Rejected with 403 and an empty refund. This credential can never spend again, and the Moderator still doesn't know whose it was.",
-  },
-  {
-    kind: "poppy",
-    title: "Add identity",
-    action: "Add a signed-in agent",
-    intro: "Agents that sign in with Poppy already send a login token in the Authorization header. MOLE needs that same header.",
-    outcome: () =>
-      `The credit overwrites the login token, which breaks the agent's Web Bot Auth signature. Together the headers add ${POPPY_TOTAL_BYTES} bytes to every request. These sizes come from the real Poppy SDK.`,
-  },
+const TRIP: readonly { path: string; fact: Fact; value: string }[] = [
+  { path: "/search?q=flights+to+lisbon", fact: "Itinerary", value: "Lisbon" },
+  { path: "/flights?from=LHR&to=LIS&out=12-12", fact: "Itinerary", value: "Lisbon, departs 12 December" },
+  { path: "/hotels?city=LIS&guests=2&kids=1", fact: "Party", value: "Traveling with a child" },
+  { path: "/search?q=step+free+access+alfama", fact: "Access", value: "May need step-free access" },
+  { path: "/restaurants?near=hotel&diet=halal", fact: "Food", value: "Looks for halal meals" },
+  { path: "/pharmacy?open=late&q=insulin", fact: "Health", value: "May need insulin" },
+  { path: "/flights?from=LIS&to=LHR&out=16-12", fact: "Itinerary", value: "Lisbon, 12–16 December" },
+  { path: "/checkout?total=2340", fact: "Spending", value: "€2,340 at checkout" },
 ];
+const STEP_MS = 480;
+const CREDIT_SLOTS = 10;
 
-const FREE_PLAY: readonly { kind: Kind; label: string }[] = [
-  { kind: "issue", label: "Get credits" },
-  { kind: "spend", label: "Spend 1 credit" },
-  { kind: "replay", label: "Replay" },
-  { kind: "abuse", label: "Misbehave" },
-  { kind: "recover", label: "Recover a lost response" },
-];
-
-function $<T extends HTMLElement = HTMLElement>(id: string): T {
-  const el = document.getElementById(id);
-  if (!el) throw new Error(`#${id} is missing`);
-  return el as T;
+function element(id: string) {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing showcase element #${id}`);
+  return node;
 }
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&${{ "&": "amp", "<": "lt", ">": "gt", '"': "quot" }[c]};`);
-const trunc = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}… (${s.length} chars)` : s);
 
-const stage = createStage($("stage"));
-const wallet = createWallet($("wallet"), 10);
-const ledger = createLedger($("ledger"));
-let session: Session | null = null;
-let busy = false;
-let step = 0;
-const spends: Uint8Array[] = [];
+const note = element("demo-note");
+const profile = element("profile");
+const profileValues = new Map<Fact, HTMLElement>();
+const coins = Array.from({ length: CREDIT_SLOTS }, createCoin);
+element("coins").append(...coins.map(({ el }) => el));
+const wait = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
-function beats(e: Exchange): Beat[] {
-  const n = e.nullifier;
-  switch (e.kind) {
-    case "issue":
-      return [
-        { do: "send", from: "you", to: "mod", label: "credit request" },
-        { do: "work", text: "signing blind", ms: 300 },
-        { do: "say", text: `signed ${e.balance} credits`, tone: "ok" },
-        { do: "send", from: "mod", to: "you", label: `${e.balance} credits` },
-        { do: "then", fn: () => wallet.fill(e.balance) },
-      ];
-    case "spend":
-      if (e.status !== 200 || !n) {
-        return [
-          { do: "send", from: "you", to: "mod", label: "proof" },
-          { do: "say", text: `refused, ${e.status}`, tone: "bad" },
-          { do: "then", fn: () => wallet.set(e.balance) },
-        ];
-      }
-      return [
-        { do: "send", from: "you", to: "mod", label: `proof, ${e.proveMs?.toFixed(0)} ms` },
-        { do: "work", text: "checking proof", ms: 300 },
-        { do: "send", from: "mod", to: "ledger", label: "nullifier" },
-        { do: "then", fn: () => void ledger.add(n) },
-        { do: "say", text: "valid, 1 credit spent", tone: "ok" },
-        { do: "send", from: "mod", to: "you", label: "refund" },
-        { do: "then", fn: () => wallet.set(e.balance) },
-      ];
-    case "replay":
-      return [
-        { do: "send", from: "you", to: "mod", label: "same proof", tone: "info" },
-        { do: "send", from: "mod", to: "ledger", label: "seen this?", tone: "info" },
-        { do: "then", fn: () => n && ledger.hit(n) },
-        { do: "send", from: "ledger", to: "mod", label: "yes", tone: "info" },
-        { do: "say", text: "409, already spent", tone: "info" },
-        { do: "send", from: "mod", to: "you", label: "409", tone: "info" },
-      ];
-    case "abuse":
-      return [
-        { do: "send", from: "you", to: "mod", label: "proof" },
-        { do: "work", text: "checking proof", ms: 300 },
-        { do: "say", text: "flagged as abuse", tone: "bad" },
-        { do: "send", from: "mod", to: "ledger", label: "nullifier" },
-        { do: "then", fn: () => void (n && ledger.add(n, true)) },
-        { do: "send", from: "mod", to: "you", label: "empty refund", tone: "bad" },
-        { do: "then", fn: () => wallet.retire() },
-      ];
-    case "recover":
-      return [
-        { do: "send", from: "you", to: "mod", label: "recovery handle" },
-        { do: "send", from: "mod", to: "ledger", label: "look up" },
-        { do: "then", fn: () => n && ledger.hit(n) },
-        { do: "send", from: "ledger", to: "mod", label: "recorded refund" },
-        { do: "say", text: e.status === 200 ? "refund found" : `${e.status}, not found`, tone: e.tone },
-        { do: "send", from: "mod", to: "you", label: "refund", tone: e.tone },
-      ];
-    case "poppy":
-      return [
-        { do: "send", from: "you", to: "mod", label: "Authorization: Bearer" },
-        { do: "send", from: "you", to: "mod", label: "Authorization: Mole", tone: "bad" },
-        { do: "say", text: "one header, two owners", tone: "bad" },
-      ];
+function showBalance(balance: number) {
+  coins.forEach((coin, index) => void coin.set(index < balance ? "full" : "empty", true));
+}
+
+function appendRequest(log: HTMLElement, path: string, marker: HTMLElement) {
+  marker.setAttribute("aria-hidden", "true");
+  const item = document.createElement("li");
+  const request = document.createElement("span");
+  request.className = "request";
+  request.textContent = path;
+  item.append(marker, request);
+  log.append(item);
+}
+
+function disclose(fact: Fact, value: string) {
+  let detail = profileValues.get(fact);
+  if (!detail) {
+    const row = document.createElement("div");
+    const term = document.createElement("dt");
+    detail = document.createElement("dd");
+    term.textContent = fact;
+    row.append(term, detail);
+    profile.append(row);
+    profileValues.set(fact, detail);
+  }
+  detail.textContent = value;
+}
+
+function showSpend(exchange: Exchange, proof: HTMLCanvasElement) {
+  if (exchange.status !== 200 || !exchange.nullifier) {
+    throw new Error(`Credit spend returned HTTP ${exchange.status} or an incomplete proof`);
+  }
+
+  element("check").textContent = "Valid\nPaid";
+  void revealTile(proof, exchange.nullifier, 16);
+  showBalance(exchange.balance);
+  return exchange.nullifier;
+}
+
+async function showTrip(session: Session, proof: HTMLCanvasElement) {
+  const keyLog = element("log-key");
+  const proofLog = element("log-mole");
+  const requestCount = element("request-count");
+  const proofStrip = element("proof-strip");
+
+  showBalance((await session.issue()).balance);
+  for (const [index, { path, fact, value }] of TRIP.entries()) {
+    const started = performance.now();
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    appendRequest(keyLog, path, dot);
+    disclose(fact, value);
+
+    const spend = await session.spend();
+    const nullifier = showSpend(spend, proof);
+    appendRequest(proofLog, path, bitTile(nullifier, 16, "marker"));
+    proofStrip.append(bitTile(nullifier, 16, "strip-tile"));
+    requestCount.textContent = String(index + 1);
+    await wait(Math.max(0, STEP_MS - (performance.now() - started)));
   }
 }
 
-// ---------- step panel ----------
-
-function renderRail() {
-  $("rail").innerHTML = STEPS.map(
-    (s, i) =>
-      `<li class="${i < step ? "done" : i === step ? "now" : ""}"><span class="n">${String(i + 1).padStart(2, "0")}</span>${s.title}</li>`,
-  ).join("");
-  $("rail").querySelector(".now")?.scrollIntoView({ inline: "center", block: "nearest" });
-}
-
-function renderStep() {
-  renderRail();
-  const s = STEPS[step];
-  const action = $<HTMLButtonElement>("action");
-  $("next").hidden = true;
-  $("outcome").textContent = "";
-  $("extra").replaceChildren();
-  if (!s) {
-    $("step-title").textContent = "You've seen the whole protocol";
-    $("step-intro").textContent = "Keep going with the buttons below. Recovery shows how a client gets back a refund whose response was lost.";
-    action.hidden = true;
-    $("free").hidden = false;
-    renderFree();
-    return;
-  }
-  $("step-title").textContent = s.title;
-  $("step-intro").textContent = s.intro;
-  action.hidden = false;
-  action.textContent = s.action;
-  action.disabled = busy || !session?.can(s.kind);
-}
-
-function renderFree() {
-  $("free-actions").innerHTML = FREE_PLAY.map(
-    ({ kind, label }) => `<button class="btn" data-kind="${kind}" ${busy || !session?.can(kind) ? "disabled" : ""}>${label}</button>`,
-  ).join("");
-}
-
-function compareSpends(): HTMLElement | null {
-  const [a, b] = spends.slice(-2);
-  if (!a || !b) return null;
-  const diff = xorBytes(a, b);
-  const figure = document.createElement("div");
-  figure.className = "compare-tiles";
-  const cell = (canvas: HTMLCanvasElement, caption: string) => {
-    const f = document.createElement("figure");
-    const c = document.createElement("figcaption");
-    c.textContent = caption;
-    f.append(canvas, c);
-    return f;
-  };
-  figure.append(
-    cell(bitTile(a, 16, "big"), "First spend"),
-    cell(bitTile(b, 16, "big"), "Second spend"),
-    cell(bitTile(diff, 16, "big diff"), "Bits that differ"),
-  );
-  const text = document.createElement("p");
-  text.className = "outcome";
-  text.textContent = `${popcount(diff)} of 256 bits differ. Two random values differ in about 128, so nothing ties these spends together.`;
-  const wrap = document.createElement("div");
-  wrap.append(figure, text);
-  return wrap;
-}
-
-function poppyBars(): HTMLElement {
-  const wrap = document.createElement("div");
-  wrap.className = "headers";
-  const bar = POPPY_HEADERS.map(
-    (h) => `<span class="seg ${h.mole ? "mole" : ""}" style="flex:${h.bytes}" title="${h.name}: ${h.bytes} bytes"></span>`,
-  ).join("");
-  wrap.innerHTML =
-    `<div class="bar">${bar}</div>` +
-    `<div class="legend"><span><i class="key"></i>Poppy and Web Bot Auth, ${POPPY_SPLIT.identity} bytes</span><span><i class="key mole"></i>MOLE credit, ${POPPY_SPLIT.mole} bytes</span></div>`;
-  return wrap;
-}
-
-function renderWire(e: Exchange) {
-  const line = (dir: string, [k, v]: readonly [string, string]) =>
-    `<div><span class="k">${dir} ${esc(k)}:</span> ${esc(trunc(v, 120))}</div>`;
-  $("wire-body").innerHTML =
-    `<div><span class="k">${e.method}</span> ${esc(e.path)} <span class="st ${e.tone}">${e.status}</span></div>` +
-    e.sent.map((h) => line("sent", h)).join("") +
-    e.received.map((h) => line("received", h)).join("");
-}
-
-async function run(kind: Kind, guided: Step | undefined) {
-  if (!session || busy || !session.can(kind)) return;
-  busy = true;
-  $<HTMLButtonElement>("action").disabled = true;
-  $("outcome").textContent = "";
-  $("extra").replaceChildren();
-  renderFree();
-  try {
-    const e = await session[kind]();
-    if (e.kind === "spend" && e.status === 200 && e.nullifier) spends.push(e.nullifier);
-    await stage.play(beats(e));
-    renderWire(e);
-    const outcome = $("outcome");
-    outcome.className = `outcome ${e.tone}`;
-    outcome.textContent = guided ? guided.outcome(e) : e.note;
-    const extra = $("extra");
-    extra.replaceChildren();
-    if (guided?.title === "Compare") {
-      const c = compareSpends();
-      if (c) extra.append(c);
-    }
-    if (kind === "poppy") extra.append(poppyBars());
-    if (guided) {
-      $("action").hidden = true;
-      $("next").hidden = false;
-    }
-  } catch (err) {
-    const outcome = $("outcome");
-    outcome.className = "outcome bad";
-    outcome.textContent = `Something failed: ${err instanceof Error ? err.message : String(err)}`;
-    $<HTMLButtonElement>("action").disabled = false;
-  } finally {
-    busy = false;
-    if (!guided) renderFree();
+function showResult(id: "limit" | "replay" | "abuse", text: string, status?: number) {
+  const result = element(id);
+  result.removeAttribute("data-pending");
+  result.textContent = text;
+  if (status !== undefined) {
+    const code = document.createElement("code");
+    code.textContent = String(status);
+    result.prepend(code, " ");
   }
 }
 
-$("action").addEventListener("click", () => {
-  const s = STEPS[step];
-  if (s) void run(s.kind, s);
-});
-$("next").addEventListener("click", () => {
-  if (busy) return;
-  step++;
-  renderStep();
-});
-$("free-actions").addEventListener("click", (ev) => {
-  const kind = (ev.target as HTMLElement).closest<HTMLElement>("[data-kind]")?.dataset.kind as Kind | undefined;
-  if (kind) void run(kind, undefined);
-});
-$("restart").addEventListener("click", () => location.reload());
+async function showEnforcement(session: Session, proof: HTMLCanvasElement) {
+  element("limit").textContent = "Spending…";
+  while (session.can("spend")) showSpend(await session.spend(), proof);
+  showResult("limit", "No proof possible");
 
-// ---------- start ----------
+  const replay = await session.replay();
+  showResult("replay", replay.status === 409 ? "Refused" : "Unexpected", replay.status);
 
-startStreams($("log-key"), $("log-mole"));
-renderStep();
-stage.say("waiting", "ok");
-try {
-  session = await connect(location.origin);
-  stage.say(`online at ${session.host}`, "ok");
-} catch (err) {
-  stage.say("offline", "bad");
-  $("outcome").className = "outcome bad";
-  $("outcome").textContent = `Could not reach the Moderator: ${err instanceof Error ? err.message : String(err)}`;
+  showBalance((await session.issue()).balance);
+  const abuse = await session.abuse();
+  showBalance(abuse.balance);
+  showResult("abuse", abuse.status === 403 && abuse.balance === 0 ? "Cut off" : "Unexpected", abuse.status);
 }
-renderStep();
+
+async function main() {
+  const proof = element("proof");
+  if (!(proof instanceof HTMLCanvasElement)) throw new Error("Missing proof canvas");
+
+  const session = await connect(location.origin);
+  await showTrip(session, proof);
+  await wait(700);
+  await showEnforcement(session, proof);
+}
+
+void main().catch((error: unknown) => {
+  note.dataset.error = "";
+  note.textContent = `The live demo stopped. ${error instanceof Error ? error.message : String(error)}`;
+  document.querySelectorAll("[data-pending]").forEach((result) => {
+    result.textContent = "Unavailable";
+  });
+});

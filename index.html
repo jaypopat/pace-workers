@@ -1,93 +1,598 @@
 <!doctype html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Anonymous agent credits</title>
-<meta name="description" content="Rate-limit an AI agent without knowing who it is. Spend real anonymous MOLE credits from your browser against a live Moderator on Cloudflare Workers.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Martian+Mono:wght@400;600;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/web/style.css">
-<script type="module" src="/web/main.ts"></script>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Every request is a stranger</title>
+    <meta name="description"
+        content="Sites can rate-limit AI agents without knowing who is behind them. Live anonymous credits on Cloudflare Workers.">
+    <link
+        href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="/web/style.css">
+    <style>
+        :root {
+            color-scheme: light dark;
+            --gutter: clamp(20px, 4vw, 80px);
+            --log-row: clamp(24px, 3.15vh, 32px);
+            --line-soft: color-mix(in srgb, var(--line) 70%, transparent);
+        }
+
+        .showcase {
+            min-height: 100svh;
+            display: flex;
+            flex-direction: column;
+            width: min(100%, 1800px);
+            margin-inline: auto;
+            padding-inline: var(--gutter);
+        }
+
+        .masthead {
+            min-height: 56px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid var(--line);
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        .masthead nav {
+            display: flex;
+            gap: 24px;
+        }
+
+        .masthead a {
+            color: var(--mute);
+            text-decoration: none;
+        }
+
+        .masthead a:hover {
+            color: var(--ink);
+            text-decoration: underline;
+            text-underline-offset: 3px;
+        }
+
+        main {
+            flex: 1;
+            display: grid;
+            align-content: center;
+            gap: clamp(22px, 3.4vh, 38px);
+            padding-block: clamp(20px, 3vh, 34px);
+        }
+
+        .intro {
+            display: flex;
+            justify-content: space-between;
+            align-items: end;
+            gap: 18px 32px;
+        }
+
+        h1 {
+            font-size: clamp(36px, min(5.35vw, 8.5vh), 84px);
+            line-height: .99;
+            letter-spacing: -.06em;
+            text-wrap: pretty;
+        }
+
+        .intro p {
+            flex: 0 0 min(29ch, 28%);
+            padding-bottom: 2px;
+            color: var(--mute);
+            font-size: clamp(16px, 1.5vw, 21px);
+            line-height: 1.35;
+        }
+
+        .demo {
+            display: grid;
+            grid-template-columns: minmax(0, 3fr) minmax(236px, 1fr);
+            gap: clamp(20px, 2.65vw, 44px);
+            align-items: start;
+        }
+
+        .comparison {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+        }
+
+        .lane {
+            display: grid;
+            grid-template-rows: subgrid;
+            grid-row: span 3;
+            min-width: 0;
+        }
+
+        .lane+.lane {
+            border-inline-start: 1px solid var(--line);
+        }
+
+        .lane>* {
+            padding-inline: clamp(16px, 1.6vw, 26px);
+        }
+
+        .lane-header {
+            padding-block: 12px 10px;
+            border-bottom: 1px solid var(--line);
+        }
+
+        h2 {
+            font-size: 16px;
+            font-weight: 600;
+            line-height: 1.25;
+        }
+
+        .lane-header p {
+            margin-top: 4px;
+            color: var(--mute);
+            font-size: 13px;
+        }
+
+        .key-id {
+            color: var(--bad);
+            font: 500 .96em var(--mono);
+        }
+
+        .stream {
+            list-style: none;
+            padding-block: 5px;
+            min-height: calc(8 * var(--log-row) + 10px);
+        }
+
+        .stream li {
+            display: grid;
+            grid-template-columns: 15px minmax(0, 1fr);
+            align-items: center;
+            gap: 10px;
+            min-height: var(--log-row);
+            font: 12.5px/1.4 var(--mono);
+            color: var(--mute);
+            animation: arrive .32s ease-out both;
+            transition: color .6s;
+        }
+
+        .stream li:last-child {
+            color: var(--ink);
+        }
+
+        .request {
+            overflow-wrap: anywhere;
+        }
+
+        .marker {
+            justify-self: center;
+            width: 15px;
+            height: 15px;
+        }
+
+        .dot {
+            position: relative;
+            align-self: stretch;
+            width: 1px;
+            background: var(--bad);
+        }
+
+        .stream li:first-child .dot {
+            background: linear-gradient(transparent 50%, var(--bad) 50%);
+        }
+
+        .stream li:last-child .dot {
+            background: linear-gradient(var(--bad) 50%, transparent 50%);
+        }
+
+        .stream li:only-child .dot {
+            background: transparent;
+        }
+
+        .dot::after {
+            content: "";
+            position: absolute;
+            top: calc(50% - 3px);
+            left: -2.5px;
+            width: 6px;
+            height: 6px;
+            background: var(--bad);
+        }
+
+        @keyframes arrive {
+            from {
+                opacity: 0;
+                transform: translateY(-3px);
+            }
+        }
+
+        .outcome {
+            display: flex;
+            flex-direction: column;
+            padding-block: 12px 14px;
+            border-top: 1px solid var(--line);
+        }
+
+        .outcome h3 {
+            font-size: clamp(20px, 1.8vw, 26px);
+            font-weight: 600;
+            line-height: 1.1;
+            letter-spacing: -.035em;
+        }
+
+        .outcome>p {
+            margin-block: 5px 8px;
+            color: var(--mute);
+            font-size: 13px;
+            line-height: 1.35;
+        }
+
+        .details {
+            font-size: 14px;
+            line-height: 1.35;
+        }
+
+        .details>div {
+            display: flex;
+            gap: 12px;
+            padding-block: 3px;
+            border-top: 1px solid var(--line-soft);
+        }
+
+        .details dt {
+            flex: 0 0 5.25em;
+            color: var(--mute);
+        }
+
+        @media (min-height: 851px) {
+            :root {
+                --log-row: calc(clamp(24px, 3.15vh, 32px) + 4px);
+            }
+        }
+
+        #profile {
+            min-height: calc(6 * (1.35em + 7px));
+        }
+
+        #profile>div {
+            animation: arrive .32s ease-out both;
+        }
+
+        .outcome [data-requests] dt {
+            flex-basis: auto;
+        }
+
+        .outcome [data-requests] dd {
+            font: 13px/1.4 var(--mono);
+        }
+
+        .proof-strip {
+            display: flex;
+            gap: 10px;
+            min-height: 16px;
+        }
+
+        .details>div.visible {
+            flex-wrap: wrap;
+        }
+
+        .visible .proof-strip {
+            flex-basis: 100%;
+            margin-block: 6px 4px;
+        }
+
+        .strip-tile {
+            width: 16px;
+            height: 16px;
+            animation: arrive .32s ease-out both;
+        }
+
+        .rail {
+            display: grid;
+            gap: clamp(18px, 2.8vh, 34px);
+        }
+
+        .rail h2 {
+            margin-bottom: 6px;
+        }
+
+        .actions {
+            list-style: none;
+            padding: 0;
+        }
+
+        .actions li {
+            min-height: clamp(62px, 8vh, 75px);
+            display: grid;
+            grid-template-columns: 78px minmax(0, 1fr);
+            align-items: center;
+            gap: 12px;
+            border-bottom: 1px solid var(--line);
+        }
+
+        .actions li:last-child {
+            border-bottom: 0;
+        }
+
+        .actions strong {
+            display: block;
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        .actions p {
+            color: var(--mute);
+            font-size: 13px;
+            line-height: 1.3;
+        }
+
+        .coins {
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 2px;
+        }
+
+        .coin {
+            width: 100%;
+            height: auto;
+            aspect-ratio: 1;
+        }
+
+        .proof {
+            width: 42px;
+            height: 42px;
+            margin-inline: auto;
+        }
+
+        .check {
+            text-align: center;
+            color: var(--mute);
+            font: 500 12px/1.25 var(--mono);
+            white-space: pre-line;
+        }
+
+        .check::first-line {
+            color: var(--ink);
+        }
+
+        .enforcement {
+            padding: 0;
+        }
+
+        .enforcement h2 {
+            margin-bottom: 8px;
+        }
+
+        .tests {
+            font-size: 14px;
+        }
+
+        .tests>div {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            align-items: baseline;
+            gap: 8px;
+            padding-block: 9px;
+            border-top: 1px solid var(--line);
+        }
+
+        .tests dt {
+            color: var(--mute);
+        }
+
+        .tests dd {
+            font-weight: 500;
+            white-space: nowrap;
+        }
+
+        .tests code {
+            font: 400 13px var(--mono);
+            margin-inline-end: 4px;
+        }
+
+        .tests dd[data-pending] {
+            color: var(--mute);
+            font-weight: 400;
+        }
+
+        .demo-note {
+            margin-top: 7px;
+            color: var(--mute);
+            font-size: 12.5px;
+            line-height: 1.4;
+        }
+
+        .demo-note[data-error] {
+            color: var(--ink);
+        }
+
+        .platform {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1.5fr)) minmax(236px, 1fr);
+            gap: 10px clamp(20px, 2.65vw, 44px);
+            padding-block: clamp(12px, 1.8vh, 20px);
+            border-top: 1px solid var(--line);
+        }
+
+        .platform dt {
+            color: var(--mute);
+            font-size: 12px;
+        }
+
+        .platform dd {
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        @media (max-width: 970px) {
+            .intro {
+                flex-direction: column;
+                align-items: start;
+            }
+
+            .intro p {
+                flex: auto;
+                max-width: 38ch;
+            }
+
+            .demo {
+                grid-template-columns: 1fr;
+            }
+
+            .rail {
+                grid-template-columns: 1fr 1fr;
+                align-items: start;
+            }
+
+            .platform {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
+        }
+
+        @media (max-width: 590px) {
+            .showcase {
+                padding-inline: 16px;
+            }
+
+            .comparison,
+            .rail,
+            .platform {
+                grid-template-columns: 1fr;
+            }
+
+            .lane+.lane {
+                border-inline-start: 0;
+                border-top: 1px solid var(--line);
+            }
+
+            .platform {
+                gap: 10px;
+            }
+        }
+    </style>
+    <script type="module" src="/web/main.ts"></script>
 </head>
+
 <body>
-<header class="top wrap">
-  <span class="mark">pace-workers</span>
-  <nav>
-    <a href="https://github.com/jaypopat/pace-workers/blob/main/docs/findings.md">Findings</a>
-    <a href="https://github.com/jaypopat/pace-workers">Source</a>
-  </nav>
-</header>
+    <div class="showcase">
+        <header class="masthead">
+            <span>pace-workers</span>
+            <nav aria-label="Project links">
+                <a href="https://github.com/jaypopat/pace-workers/blob/main/docs/findings.md">Findings</a>
+                <a href="https://github.com/jaypopat/pace-workers">Source</a>
+            </nav>
+        </header>
 
-<main class="wrap">
-  <section class="hero">
-    <h1>Rate-limit an agent without knowing who it is</h1>
-    <p class="lede">AI agents are starting to browse on people's behalf. Sites need to limit them, but an API key tells the site who you are on every request. Anonymous credits let a site cap usage and stop abuse without learning who is behind it.</p>
-    <div class="logs">
-      <figure class="log">
-        <figcaption><b>With an API key</b>Every request carries the same key, so the site can join them into a profile of you.</figcaption>
-        <ul id="log-key"></ul>
-      </figure>
-      <figure class="log">
-        <figcaption><b>With anonymous credits</b>Every request carries a fresh proof. The site learns that you have credit, and nothing else.</figcaption>
-        <ul id="log-mole"></ul>
-      </figure>
+        <main>
+            <header class="intro">
+                <h1>Every request is a stranger</h1>
+                <p>Sites can rate-limit AI agents without knowing who is behind them.</p>
+            </header>
+
+            <div class="demo">
+                <section class="comparison" aria-label="Trip-booking request comparison">
+                    <section class="lane" aria-labelledby="key-heading">
+                        <header class="lane-header">
+                            <h2 id="key-heading">With an API key</h2>
+                            <p><code class="key-id">agt_7f3a9c</code> on every request</p>
+                        </header>
+                        <ol class="stream" id="log-key" aria-label="API key requests"></ol>
+                        <div class="outcome">
+                            <h3>A linked travel profile</h3>
+                            <p>The shared ID ties the trip details to one agent.</p>
+                            <dl class="details" id="profile"></dl>
+                        </div>
+                    </section>
+
+                    <section class="lane" aria-labelledby="credits-heading">
+                        <header class="lane-header">
+                            <h2 id="credits-heading">With anonymous credits</h2>
+                            <p>A fresh zero-knowledge proof on every request</p>
+                        </header>
+                        <ol class="stream" id="log-mole" aria-label="Anonymous credit requests"></ol>
+                        <div class="outcome">
+                            <h3>No linked travel profile</h3>
+                            <p>The site sees each request. The proofs give it no shared ID.</p>
+                            <dl class="details" data-requests>
+                                <div class="visible">
+                                    <dt>Requests visible to the site</dt>
+                                    <dd id="request-count">0</dd>
+                                    <div class="proof-strip" id="proof-strip" aria-hidden="true"></div>
+                                </div>
+                                <div>
+                                    <dt>Requests these proofs link together</dt>
+                                    <dd>0</dd>
+                                </div>
+                            </dl>
+                        </div>
+                    </section>
+                </section>
+
+                <aside class="rail" aria-label="Anonymous credit protocol">
+                    <section aria-labelledby="credits-work">
+                        <h2 id="credits-work">How credits work</h2>
+                        <ol class="actions">
+                            <li>
+                                <div class="coins" id="coins" aria-hidden="true"></div>
+                                <div><strong>Get credits</strong>
+                                    <p>The site signs credits it can't recognize later.</p>
+                                </div>
+                            </li>
+                            <li>
+                                <canvas class="proof" id="proof" width="16" height="16" aria-hidden="true"></canvas>
+                                <div><strong>Spend a credit</strong>
+                                    <p>Your browser makes a fresh proof.</p>
+                                </div>
+                            </li>
+                            <li>
+                                <div class="check" id="check" aria-hidden="true">Waiting</div>
+                                <div><strong>Verify the proof</strong>
+                                    <p>The site checks that the request is paid.</p>
+                                </div>
+                            </li>
+                        </ol>
+                    </section>
+
+                    <div>
+                        <section class="enforcement" aria-labelledby="enforcement-heading">
+                            <h2 id="enforcement-heading">Still enforced</h2>
+                            <dl class="tests">
+                                <div>
+                                    <dt>Out of credits</dt>
+                                    <dd id="limit" data-pending>Waiting</dd>
+                                </div>
+                                <div>
+                                    <dt>Replayed request</dt>
+                                    <dd id="replay" data-pending>Waiting</dd>
+                                </div>
+                                <div>
+                                    <dt>Abusive request</dt>
+                                    <dd id="abuse" data-pending>Waiting</dd>
+                                </div>
+                            </dl>
+                        </section>
+                        <p class="demo-note" id="demo-note" role="status">Sample trip activity. Proofs and checks run
+                            live.</p>
+                    </div>
+                </aside>
+            </div>
+        </main>
+
+        <footer aria-label="Technology">
+            <dl class="platform">
+                <div>
+                    <dt>Infrastructure</dt>
+                    <dd>Cloudflare Workers + Durable Objects</dd>
+                </div>
+                <div>
+                    <dt>Cryptography</dt>
+                    <dd>Zero-knowledge proofs</dd>
+                </div>
+                <div>
+                    <dt>Protocol drafts</dt>
+                    <dd>IETF PACE + MOLE</dd>
+                </div>
+            </dl>
+        </footer>
     </div>
-  </section>
-
-  <section class="try">
-    <h2>Try it with real credits</h2>
-    <p class="sub">Your browser runs the MOLE protocol against a live Moderator on Cloudflare Workers. Every proof and every response on this page is real.</p>
-
-    <div class="stage" id="stage">
-      <div class="actor" data-actor="you">
-        <h3>You</h3><p class="role">your browser</p>
-        <div class="node-row"><span class="node"></span></div>
-        <div class="body" id="wallet"><div class="coins"></div><p class="wallet-label"></p></div>
-      </div>
-      <div class="actor" data-actor="mod">
-        <h3>Moderator</h3><p class="role">a Cloudflare Worker</p>
-        <div class="node-row"><span class="node"></span></div>
-        <div class="body"><pre class="mod-status"></pre></div>
-      </div>
-      <div class="actor" data-actor="ledger">
-        <h3>Ledger</h3><p class="role">a Durable Object</p>
-        <div class="node-row"><span class="node"></span></div>
-        <div class="body" id="ledger"><div class="tiles"></div><p class="ledger-label"></p></div>
-      </div>
-    </div>
-
-    <ol class="rail" id="rail" aria-label="Steps"></ol>
-    <div class="panel" aria-live="polite">
-      <h3 id="step-title"></h3>
-      <p id="step-intro" class="intro"></p>
-      <div class="row">
-        <button class="btn primary" id="action"></button>
-        <button class="btn" id="next" hidden>Next step</button>
-      </div>
-      <p id="outcome" class="outcome"></p>
-      <div id="extra"></div>
-      <div id="free" hidden>
-        <div class="row" id="free-actions"></div>
-        <button class="link" id="restart">Start over</button>
-      </div>
-    </div>
-    <details class="wire">
-      <summary>Show the HTTP messages</summary>
-      <div class="wire-body" id="wire-body">Nothing sent yet.</div>
-    </details>
-  </section>
-
-  <section class="notes">
-    <h2>What this demo simplifies</h2>
-    <ul>
-      <li>Anyone can get new credits here. A real deployment needs an Anchor, a party that decides who gets credits and how many.</li>
-      <li>Your browser flags itself in the Misbehave step. A real site would make that call.</li>
-      <li>The identity step shows header sizes measured with the real Poppy SDK. Poppy itself doesn't run in your browser.</li>
-    </ul>
-    <p>The protocol comes from two IETF drafts, <a href="https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/">PACE</a> and <a href="https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/">MOLE</a>. The measurements behind this page are in the <a href="https://github.com/jaypopat/pace-workers/blob/main/docs/findings.md">findings</a>.</p>
-  </section>
-</main>
 </body>
+
 </html>
