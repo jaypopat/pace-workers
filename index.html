@@ -62,11 +62,63 @@
             padding-block: clamp(20px, 3vh, 34px);
         }
 
+        .header-block {
+            display: grid;
+            gap: 12px;
+        }
+
         .intro {
             display: flex;
             justify-content: space-between;
             align-items: end;
             gap: 18px 32px;
+        }
+
+        .live-status {
+            display: flex;
+            align-items: flex-start;
+            gap: 9px;
+            color: var(--mute);
+            font-size: 13.5px;
+            line-height: 1.4;
+        }
+
+        .live-status[data-state="done"] {
+            color: var(--ink);
+        }
+
+        .live-status[data-state="error"] {
+            color: var(--bad);
+        }
+
+        .live-dot {
+            flex: 0 0 auto;
+            width: 8px;
+            height: 8px;
+            margin-top: 0.42em;
+            border-radius: 50%;
+            background: var(--accent);
+        }
+
+        .live-status[data-state="running"] .live-dot {
+            animation: live-pulse 1.4s ease-in-out infinite;
+        }
+
+        .live-status[data-state="done"] .live-dot {
+            background: var(--ok);
+        }
+
+        .live-status[data-state="error"] .live-dot {
+            background: var(--bad);
+        }
+
+        @keyframes live-pulse {
+            0%, 100% {
+                opacity: 1;
+            }
+            50% {
+                opacity: .35;
+            }
         }
 
         h1 {
@@ -393,17 +445,6 @@
             font-weight: 400;
         }
 
-        .demo-note {
-            margin-top: 7px;
-            color: var(--mute);
-            font-size: 12.5px;
-            line-height: 1.4;
-        }
-
-        .demo-note[data-error] {
-            color: var(--ink);
-        }
-
         .platform {
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1.5fr)) minmax(236px, 1fr);
@@ -482,10 +523,16 @@
         </header>
 
         <main>
-            <header class="intro">
-                <h1>Every request is a stranger</h1>
-                <p>How IETF anonymous credits separate per-credential limits from identity.</p>
-            </header>
+            <div class="header-block">
+                <header class="intro">
+                    <h1>Every request is a stranger</h1>
+                    <p>How IETF anonymous credits separate per-credential limits from identity.</p>
+                </header>
+                <p class="live-status" id="live-status" role="status" data-state="running">
+                    <span class="live-dot" aria-hidden="true"></span>
+                    <span id="live-text">Live — connecting to the Worker…</span>
+                </p>
+            </div>
 
             <div class="demo">
                 <section class="comparison" aria-label="Trip-booking request comparison">
@@ -569,8 +616,6 @@
                                 </div>
                             </dl>
                         </section>
-                        <p class="demo-note" id="demo-note" role="status">Sample trip activity. Proofs and checks run
-                            live.</p>
                     </div>
                 </aside>
             </div>

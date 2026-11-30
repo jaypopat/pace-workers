@@ -22,12 +22,18 @@ function element(id: string) {
   return node;
 }
 
-const note = element("demo-note");
+const liveStatus = element("live-status");
+const liveText = element("live-text");
 const profile = element("profile");
 const profileValues = new Map<Fact, HTMLElement>();
 const coins = Array.from({ length: CREDIT_SLOTS }, createCoin);
 element("coins").append(...coins.map(({ el }) => el));
 const wait = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
+
+function setStatus(state: "running" | "done" | "error", text: string) {
+  liveStatus.dataset.state = state;
+  liveText.textContent = text;
+}
 
 function showBalance(balance: number) {
   coins.forEach((coin, index) => void coin.set(index < balance ? "full" : "empty", true));
@@ -74,9 +80,12 @@ async function showTrip(session: Session, proof: HTMLCanvasElement) {
   const requestCount = element("request-count");
   const proofStrip = element("proof-strip");
 
+  setStatus("running", "Live — issuing a 10-credit credential from the Worker…");
   showBalance((await session.issue()).balance);
+  let verified = 0;
   for (const [index, { path, fact, value }] of TRIP.entries()) {
     const started = performance.now();
+    setStatus("running", `Live — proving request ${index + 1} of ${TRIP.length} against the Worker…`);
     const dot = document.createElement("span");
     dot.className = "dot";
     appendRequest(keyLog, path, dot);
@@ -84,11 +93,13 @@ async function showTrip(session: Session, proof: HTMLCanvasElement) {
 
     const spend = await session.spend();
     const nullifier = showSpend(spend, proof);
+    verified += 1;
     appendRequest(proofLog, path, bitTile(nullifier, 16, "marker"));
     proofStrip.append(bitTile(nullifier, 16, "strip-tile"));
     requestCount.textContent = String(index + 1);
     await wait(Math.max(0, STEP_MS - (performance.now() - started)));
   }
+  return verified;
 }
 
 function showResult(id: "limit" | "replay" | "abuse", text: string, status?: number) {
@@ -103,8 +114,12 @@ function showResult(id: "limit" | "replay" | "abuse", text: string, status?: num
 }
 
 async function showEnforcement(session: Session, proof: HTMLCanvasElement) {
+  let verified = 0;
   element("limit").textContent = "Spending…";
-  while (session.can("spend")) showSpend(await session.spend(), proof);
+  while (session.can("spend")) {
+    showSpend(await session.spend(), proof);
+    verified += 1;
+  }
   showResult("limit", "No proof possible");
 
   const replay = await session.replay();
@@ -112,8 +127,11 @@ async function showEnforcement(session: Session, proof: HTMLCanvasElement) {
 
   showBalance((await session.issue()).balance);
   const abuse = await session.abuse();
+  if (abuse.status === 403 && abuse.balance === 0) verified += 1;
   showBalance(abuse.balance);
   showResult("abuse", abuse.status === 403 && abuse.balance === 0 ? "Cut off" : "Unexpected", abuse.status);
+
+  return { verified, replayStatus: replay.status, abuseStatus: abuse.status };
 }
 
 async function main() {
@@ -121,14 +139,19 @@ async function main() {
   if (!(proof instanceof HTMLCanvasElement)) throw new Error("Missing proof canvas");
 
   const session = await connect(location.origin);
-  await showTrip(session, proof);
+  const tripProofs = await showTrip(session, proof);
+  setStatus("running", `Live — ${tripProofs} zero-knowledge proofs verified, running enforcement checks…`);
   await wait(700);
-  await showEnforcement(session, proof);
+  const { verified, replayStatus, abuseStatus } = await showEnforcement(session, proof);
+  const totalProofs = tripProofs + verified;
+  setStatus(
+    "done",
+    `Live — your browser just made ${totalProofs} zero-knowledge proofs and the Worker verified each one (replay ${replayStatus}, abuse ${abuseStatus})`,
+  );
 }
 
 void main().catch((error: unknown) => {
-  note.dataset.error = "";
-  note.textContent = `The live demo stopped. ${error instanceof Error ? error.message : String(error)}`;
+  setStatus("error", `Live demo stopped — ${error instanceof Error ? error.message : String(error)}`);
   document.querySelectorAll("[data-pending]").forEach((result) => {
     result.textContent = "Unavailable";
   });

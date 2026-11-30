@@ -5,6 +5,7 @@
     --mute: #6b7178;
     --line: #c9ced3;
     --accent: #3a4bff;
+    --ok: #1a8a56;
     --bad: #d2452e;
     --mono: "Geist Mono", ui-monospace, monospace;
     --sans: "Geist", system-ui, sans-serif;
@@ -18,6 +19,7 @@
         --mute: #8a9097;
         --line: #262a2f;
         --accent: #8c97ff;
+        --ok: #3dd68c;
         --bad: #ff7a5c;
     }
 }
