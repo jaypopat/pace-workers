@@ -1,27 +1,21 @@
 :root {
-    --paper: #e9ecee;
-    --panel: #f3f5f6;
-    --ink: #15181c;
-    --mute: #6b7178;
-    --line: #c9ced3;
-    --accent: #3a4bff;
-    --ok: #1a8a56;
-    --bad: #d2452e;
+    color-scheme: dark;
+    --paper: #0d0f11;
+    --panel: #131619;
+    --panel-alt: #181c20;
+    --ink: #e8eaed;
+    --text: #b8bec6;
+    --mute: #7c838d;
+    --line: #23282e;
+    --line-strong: #323942;
+    --hover: rgba(255, 255, 255, 0.04);
+    --ok: #3dd68c;
+    --ok-soft: rgba(61, 214, 140, 0.12);
+    --bad: #ff6b52;
+    --bad-soft: rgba(255, 107, 82, 0.12);
+    --accent: #e8eaed;
     --mono: "Geist Mono", ui-monospace, monospace;
     --sans: "Geist", system-ui, sans-serif;
-}
-
-@media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-        --paper: #0f1113;
-        --panel: #16191c;
-        --ink: #e6e8ea;
-        --mute: #8a9097;
-        --line: #262a2f;
-        --accent: #8c97ff;
-        --ok: #3dd68c;
-        --bad: #ff7a5c;
-    }
 }
 
 * {
@@ -32,7 +26,7 @@
 body {
     background: var(--paper);
     color: var(--ink);
-    font: 15px/1.55 var(--sans);
+    font: 14.5px/1.5 var(--sans);
     -webkit-font-smoothing: antialiased;
 }
 
@@ -42,7 +36,7 @@ canvas {
 }
 
 :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--ok);
     outline-offset: 2px;
 }
 

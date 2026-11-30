@@ -5,248 +5,922 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Every request is a stranger</title>
+    <link rel="icon"
+        href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230d0f11'/%3E%3Cpath d='M5 3h6v2H5zM3 5h2v6H3zM11 5h2v6h-2zM5 11h6v2H5zM6 6h2v2H6zM8 8h2v2H8z' fill='%23e8eaed'/%3E%3C/svg%3E">
     <meta name="description"
-        content="How IETF anonymous credits (PACE / MOLE) separate per-credential limits from identity. Live EC-ACT proofs on Cloudflare Workers.">
+        content="An AI agent runs errands with zero-knowledge credits instead of an API key. Live IETF PACE / MOLE proofs on Cloudflare Workers and Durable Objects.">
     <link
         href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
         rel="stylesheet">
     <link rel="stylesheet" href="/web/style.css">
     <style>
-        :root {
-            color-scheme: light dark;
-            --gutter: clamp(20px, 4vw, 80px);
-            --log-row: clamp(24px, 3.15vh, 32px);
-            --line-soft: color-mix(in srgb, var(--line) 70%, transparent);
+        body[data-busy] {
+            cursor: progress;
         }
 
-        .showcase {
-            min-height: 100svh;
-            display: flex;
-            flex-direction: column;
-            width: min(100%, 1800px);
-            margin-inline: auto;
-            padding-inline: var(--gutter);
-        }
-
-        .masthead {
-            min-height: 56px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            border-bottom: 1px solid var(--line);
-            font-size: 14px;
-            font-weight: 500;
-        }
-
-        .masthead nav {
-            display: flex;
-            gap: 24px;
-        }
-
-        .masthead a {
-            color: var(--mute);
-            text-decoration: none;
-        }
-
-        .masthead a:hover {
-            color: var(--ink);
-            text-decoration: underline;
+        a {
+            color: inherit;
             text-underline-offset: 3px;
         }
 
-        main {
-            flex: 1;
-            display: grid;
-            align-content: center;
-            gap: clamp(22px, 3.4vh, 38px);
-            padding-block: clamp(20px, 3vh, 34px);
+        button {
+            font: inherit;
+            color: inherit;
+            cursor: pointer;
         }
 
-        .header-block {
-            display: grid;
-            gap: 12px;
+        button:disabled {
+            cursor: default;
         }
 
-        .intro {
+        .page {
+            width: min(100%, 1440px);
+            min-height: 100svh;
+            margin-inline: auto;
+            padding: 0 clamp(16px, 2.8vw, 44px) 28px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Top bar */
+
+        .top {
+            min-height: 50px;
             display: flex;
             justify-content: space-between;
-            align-items: end;
-            gap: 18px 32px;
-        }
-
-        .live-status {
-            display: flex;
-            align-items: flex-start;
-            gap: 9px;
-            color: var(--mute);
-            font-size: 13.5px;
-            line-height: 1.4;
-        }
-
-        .live-status[data-state="done"] {
-            color: var(--ink);
-        }
-
-        .live-status[data-state="error"] {
-            color: var(--bad);
-        }
-
-        .live-dot {
-            flex: 0 0 auto;
-            width: 8px;
-            height: 8px;
-            margin-top: 0.42em;
-            border-radius: 50%;
-            background: var(--accent);
-        }
-
-        .live-status[data-state="running"] .live-dot {
-            animation: live-pulse 1.4s ease-in-out infinite;
-        }
-
-        .live-status[data-state="done"] .live-dot {
-            background: var(--ok);
-        }
-
-        .live-status[data-state="error"] .live-dot {
-            background: var(--bad);
-        }
-
-        @keyframes live-pulse {
-            0%, 100% {
-                opacity: 1;
-            }
-            50% {
-                opacity: .35;
-            }
-        }
-
-        h1 {
-            font-size: clamp(36px, min(5.35vw, 8.5vh), 84px);
-            line-height: .99;
-            letter-spacing: -.06em;
-            text-wrap: pretty;
-        }
-
-        .intro p {
-            flex: 0 0 min(29ch, 28%);
-            padding-bottom: 2px;
-            color: var(--mute);
-            font-size: clamp(16px, 1.5vw, 21px);
-            line-height: 1.35;
-        }
-
-        .demo {
-            display: grid;
-            grid-template-columns: minmax(0, 3fr) minmax(236px, 1fr);
-            gap: clamp(20px, 2.65vw, 44px);
-            align-items: start;
-        }
-
-        .comparison {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            background: var(--panel);
-            border: 1px solid var(--line);
-            border-radius: 10px;
-        }
-
-        .lane {
-            display: grid;
-            grid-template-rows: subgrid;
-            grid-row: span 3;
-            min-width: 0;
-        }
-
-        .lane+.lane {
-            border-inline-start: 1px solid var(--line);
-        }
-
-        .lane>* {
-            padding-inline: clamp(16px, 1.6vw, 26px);
-        }
-
-        .lane-header {
-            padding-block: 12px 10px;
+            align-items: center;
+            gap: 16px;
             border-bottom: 1px solid var(--line);
-        }
-
-        h2 {
-            font-size: 16px;
-            font-weight: 600;
-            line-height: 1.25;
-        }
-
-        .lane-header p {
-            margin-top: 4px;
             color: var(--mute);
             font-size: 13px;
         }
 
-        .key-id {
-            color: var(--bad);
-            font: 500 .96em var(--mono);
-        }
-
-        .stream {
-            list-style: none;
-            padding-block: 5px;
-            min-height: calc(8 * var(--log-row) + 10px);
-        }
-
-        .stream li {
-            display: grid;
-            grid-template-columns: 15px minmax(0, 1fr);
+        .brand {
+            display: flex;
             align-items: center;
-            gap: 10px;
-            min-height: var(--log-row);
-            font: 12.5px/1.4 var(--mono);
-            color: var(--mute);
-            animation: arrive .32s ease-out both;
-            transition: color .6s;
+            gap: 14px;
+            min-width: 0;
         }
 
-        .stream li:last-child {
+        .brand-name {
+            color: var(--ink);
+            font: 500 13px var(--mono);
+        }
+
+        .top nav {
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            flex-wrap: wrap;
+        }
+
+        .top a {
+            text-decoration: none;
+        }
+
+        .top a:hover {
             color: var(--ink);
         }
 
-        .request {
+        #status {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+        }
+
+        #status::before {
+            content: "";
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--mute);
+            flex: 0 0 auto;
+        }
+
+        #status[data-state="live"]::before {
+            background: var(--ok);
+        }
+
+        #status[data-state="error"] {
+            color: var(--bad);
+        }
+
+        #status[data-state="error"]::before {
+            background: var(--bad);
+        }
+
+        /* Hero row */
+
+        .hero {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            gap: 16px 28px;
+            padding: 16px 0 14px;
+        }
+
+        .hero-copy {
+            max-width: 68ch;
+        }
+
+        h1 {
+            font-size: clamp(22px, 2.1vw, 28px);
+            font-weight: 600;
+            letter-spacing: -0.025em;
+            line-height: 1.15;
+            color: var(--ink);
+        }
+
+        .hero p {
+            margin-top: 6px;
+            color: var(--text);
+            font-size: 15px;
+            line-height: 1.5;
+        }
+
+        .primary-btn {
+            flex: 0 0 auto;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 9px 16px;
+            border: 1px solid var(--ink);
+            border-radius: 7px;
+            background: var(--ink);
+            color: var(--paper);
+            font-size: 14px;
+            font-weight: 600;
+            transition: opacity 0.14s ease, transform 0.14s ease;
+        }
+
+        .primary-btn:hover:not(:disabled) {
+            opacity: 0.9;
+        }
+
+        .primary-btn:active:not(:disabled) {
+            transform: translateY(1px);
+        }
+
+        .primary-btn:disabled {
+            opacity: 0.45;
+        }
+
+        /* Two-column workbench */
+
+        .stage {
+            flex: 1;
+            display: grid;
+            grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+            gap: 20px;
+            align-items: stretch;
+        }
+
+        .panel {
+            min-width: 0;
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .panel-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            padding: 13px 18px;
+            border-bottom: 1px solid var(--line);
+            flex-wrap: wrap;
+        }
+
+        .panel-head h2 {
+            font-size: 15px;
+            font-weight: 600;
+        }
+
+        .zone {
+            padding: 14px 18px;
+        }
+
+        .zone+.zone {
+            border-top: 1px solid var(--line);
+        }
+
+        .zone-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 12px;
+            margin-bottom: 10px;
+        }
+
+        .zone-label {
+            color: var(--text);
+            font-size: 13px;
+            font-weight: 500;
+        }
+
+        .zone-hint {
+            color: var(--mute);
+            font-size: 13px;
+        }
+
+        /* Wallet strip */
+
+        .wallet-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+
+        .wallet-left {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+
+        .coins {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .coin {
+            width: 21px;
+            height: 21px;
+            flex: 0 0 auto;
+        }
+
+        #balance {
+            font: 13px var(--mono);
+            color: var(--ink);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        .text-btn {
+            padding: 0;
+            border: 0;
+            background: none;
+            color: var(--text);
+            font-size: 13px;
+            text-decoration: underline;
+            text-underline-offset: 3px;
+        }
+
+        .text-btn:hover:not(:disabled) {
+            color: var(--ink);
+        }
+
+        .text-btn:disabled {
+            opacity: 0.35;
+        }
+
+        .ghost-btn {
+            padding: 4px 10px;
+            border: 1px solid var(--line-strong);
+            border-radius: 6px;
+            background: transparent;
+            color: var(--ink);
+            font-size: 12.5px;
+            font-weight: 500;
+        }
+
+        .ghost-btn:hover:not(:disabled) {
+            border-color: var(--ink);
+            background: var(--hover);
+        }
+
+        .ghost-btn:disabled {
+            opacity: 0.35;
+        }
+
+        .ghost-btn[data-urgent="true"] {
+            border-color: var(--ink);
+            background: var(--ink);
+            color: var(--paper);
+            font-weight: 600;
+        }
+
+        /* Errand cards */
+
+        .errands {
+            list-style: none;
+            padding: 0;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 9px;
+        }
+
+        .errand-btn {
+            width: 100%;
+            text-align: left;
+            display: grid;
+            grid-template-columns: 38px minmax(0, 1fr);
+            align-items: center;
+            gap: 11px;
+            padding: 10px 12px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: transparent;
+            transition: border-color 0.14s ease, background 0.14s ease;
+        }
+
+        .errand-btn:hover:not(:disabled) {
+            border-color: var(--line-strong);
+            background: var(--hover);
+        }
+
+        .errand-btn:disabled {
+            opacity: 0.45;
+        }
+
+        .errand-btn[data-state="paid"] {
+            border-color: color-mix(in srgb, var(--ok) 40%, var(--line));
+        }
+
+        .errand-btn[data-state="refused"] {
+            border-color: color-mix(in srgb, var(--bad) 50%, var(--line));
+        }
+
+        .errand-icon {
+            width: 38px;
+            height: 38px;
+        }
+
+        .errand-info {
+            min-width: 0;
+            display: grid;
+            gap: 1px;
+        }
+
+        .errand-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 6px;
+        }
+
+        .errand-info strong {
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--ink);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .errand-detail {
+            color: var(--mute);
+            font-size: 13px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .errand-state {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            margin-top: 2px;
+            font: 12px var(--mono);
+            color: var(--mute);
+            min-height: 16px;
+        }
+
+        .errand-btn[data-state="paid"] .errand-state {
+            color: var(--ok);
+        }
+
+        .errand-btn[data-state="refused"] .errand-state {
+            color: var(--bad);
+        }
+
+        .serial-tile {
+            width: 14px;
+            height: 14px;
+            flex: 0 0 auto;
+        }
+
+        /* Enforcement / Cheats */
+
+        .cheats {
+            list-style: none;
+            padding: 0;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+        }
+
+        .cheat-btn {
+            width: 100%;
+            text-align: left;
+            padding: 10px 12px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: transparent;
+            display: grid;
+            gap: 2px;
+            transition: border-color 0.14s ease, background 0.14s ease;
+        }
+
+        .cheat-btn:hover:not(:disabled) {
+            border-color: var(--line-strong);
+            background: var(--hover);
+        }
+
+        .cheat-btn:disabled {
+            opacity: 0.45;
+        }
+
+        .cheat-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .cheat-btn strong {
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--ink);
+        }
+
+        .cheat-tag {
+            font: 12px var(--mono);
+            color: var(--mute);
+            white-space: nowrap;
+        }
+
+        .cheat-desc {
+            font-size: 13px;
+            color: var(--mute);
+            line-height: 1.4;
+        }
+
+        .cheat-hint {
+            font-size: 12.5px;
+            color: var(--mute);
+            margin-top: 2px;
+        }
+
+        .cheat-hint:empty {
+            display: none;
+        }
+
+        .verdict-box {
+            margin-top: 12px;
+            min-height: 21px;
+            font-size: 14px;
+            line-height: 1.5;
+            color: var(--mute);
+        }
+
+        .verdict-box[data-tone="held"] {
+            color: var(--ok);
+            font-weight: 500;
+        }
+
+        .verdict-box[data-tone="broken"] {
+            color: var(--bad);
+            font-weight: 500;
+        }
+
+        /* Terminal drawer */
+
+        .terminal {
+            margin-top: auto;
+            border-top: 1px solid var(--line);
+            padding: 11px 18px;
+            font-size: 13px;
+        }
+
+        .terminal summary {
+            color: var(--mute);
+            cursor: pointer;
+            font-size: 13px;
+            user-select: none;
+        }
+
+        .terminal summary:hover {
+            color: var(--ink);
+        }
+
+        .terminal-body {
+            display: grid;
+            gap: 9px;
+            margin-top: 10px;
+        }
+
+        #curl-panel {
+            display: grid;
+            gap: 8px;
+        }
+
+        #curl-panel[hidden],
+        #curl-note:empty {
+            display: none;
+        }
+
+        .row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            align-items: center;
+        }
+
+        .note {
+            font-size: 13px;
+            color: var(--text);
+        }
+
+        .note[data-tone="held"] {
+            color: var(--ok);
+        }
+
+        pre {
+            max-height: 120px;
+            overflow: auto;
+            padding: 8px 10px;
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            background: var(--paper);
+            font: 11.5px/1.45 var(--mono);
+            color: var(--text);
+            white-space: pre-wrap;
             overflow-wrap: anywhere;
         }
 
-        .marker {
-            justify-self: center;
-            width: 15px;
-            height: 15px;
+        /* Right panel: Mode toggle & Dossier */
+
+        .mode-switch {
+            display: inline-flex;
+            padding: 3px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: var(--paper);
+            gap: 3px;
         }
 
-        .dot {
-            position: relative;
-            align-self: stretch;
-            width: 1px;
-            background: var(--bad);
-        }
-
-        .stream li:first-child .dot {
-            background: linear-gradient(transparent 50%, var(--bad) 50%);
-        }
-
-        .stream li:last-child .dot {
-            background: linear-gradient(var(--bad) 50%, transparent 50%);
-        }
-
-        .stream li:only-child .dot {
+        .mode-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 5px 11px;
+            border: 0;
+            border-radius: 6px;
             background: transparent;
+            color: var(--mute);
+            font-size: 13px;
+            font-weight: 500;
+            transition: background 0.14s ease, color 0.14s ease;
         }
 
-        .dot::after {
+        .mode-btn:hover {
+            color: var(--ink);
+        }
+
+        .mode-btn[aria-pressed="true"] {
+            background: var(--panel-alt);
+            color: var(--ink);
+            box-shadow: inset 0 0 0 1px var(--line-strong);
+        }
+
+        .mode-btn[data-mode="apikey"][aria-pressed="true"] {
+            color: var(--bad);
+            box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 45%, var(--line));
+        }
+
+        .leak-pill {
+            padding: 1px 7px;
+            border-radius: 999px;
+            background: var(--bad-soft);
+            color: var(--bad);
+            font-size: 12px;
+        }
+
+        .leak-pill:empty {
+            display: none;
+        }
+
+        @keyframes pulse-ring {
+            0% {
+                box-shadow: 0 0 0 0 rgba(255, 107, 82, 0.55);
+            }
+
+            100% {
+                box-shadow: 0 0 0 10px rgba(255, 107, 82, 0);
+            }
+        }
+
+        .mode-btn.pulse {
+            animation: pulse-ring 0.9s ease-out 2;
+        }
+
+        /* Profile comparison card */
+
+        .dossier {
+            padding: 14px 18px;
+            border-bottom: 1px solid var(--line);
+            background: var(--panel-alt);
+            transition: background 0.2s ease, border-color 0.2s ease;
+        }
+
+        .dossier[data-mode="apikey"] {
+            background: color-mix(in srgb, var(--bad) 5%, var(--panel-alt));
+        }
+
+        .dossier-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .dossier-title {
+            font-size: 15px;
+            font-weight: 600;
+        }
+
+        .dossier[data-mode="apikey"] .dossier-title {
+            color: var(--bad);
+        }
+
+        .dossier-stats {
+            font: 12.5px var(--mono);
+            color: var(--mute);
+        }
+
+        .dossier-stats .ok-count {
+            color: var(--ok);
+        }
+
+        .dossier-stats .ink-count {
+            color: var(--ink);
+        }
+
+        .dossier-stats .bad-count {
+            color: var(--bad);
+        }
+
+        .dossier-copy {
+            margin-top: 5px;
+            font-size: 14px;
+            color: var(--text);
+            line-height: 1.45;
+        }
+
+        .tile-strip {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 7px;
+            margin-top: 10px;
+            min-height: 22px;
+        }
+
+        .tile-strip {
+            gap: 6px 14px;
+        }
+
+        .tile-strip .proof-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font: 12px var(--mono);
+            color: var(--mute);
+        }
+
+        .dossier-facts {
+            margin-top: 10px;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 6px 16px;
+        }
+
+        .fact-row {
+            display: grid;
+            grid-template-columns: 62px minmax(0, 1fr);
+            gap: 8px;
+            padding-top: 5px;
+            border-top: 1px solid color-mix(in srgb, var(--bad) 20%, var(--line));
+            font-size: 13.5px;
+            line-height: 1.35;
+        }
+
+        .fact-key {
+            font-size: 13px;
+            color: var(--bad);
+        }
+
+        .fact-val {
+            color: var(--ink);
+        }
+
+        .ban-banner {
+            margin-top: 9px;
+            padding: 6px 10px;
+            border-radius: 6px;
+            background: var(--ok-soft);
+            color: var(--ok);
+            font-size: 13px;
+        }
+
+        .ban-banner:empty {
+            display: none;
+        }
+
+        /* Request feed */
+
+        .feed-zone {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 240px;
+            padding: 12px 18px 14px;
+        }
+
+        .ledger {
+            list-style: none;
+            padding: 0;
+            flex: 1;
+            max-height: min(46svh, 390px);
+            overflow-y: auto;
+            overscroll-behavior: contain;
+        }
+
+        .ledger-empty {
+            padding: 20px 0;
+            color: var(--mute);
+            font-size: 13px;
+        }
+
+        .entry {
+            border-top: 1px solid var(--line);
+            animation: arrive 0.25s ease-out both;
+        }
+
+        .entry:first-child {
+            border-top: 0;
+        }
+
+        .entry summary {
+            display: grid;
+            grid-template-columns: 18px minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 4px;
+            cursor: pointer;
+            list-style: none;
+        }
+
+        .entry summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .entry summary:hover,
+        .entry details[open] summary {
+            background: var(--hover);
+        }
+
+        .serial {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+
+        .serial-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
+            border: 1px solid var(--line-strong);
+        }
+
+        .entry-main {
+            min-width: 0;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            gap: 2px 10px;
+        }
+
+        .entry-path {
+            font: 12.5px var(--mono);
+            color: var(--ink);
+            overflow-wrap: anywhere;
+        }
+
+        .entry-what {
+            font-size: 13px;
+            color: var(--mute);
+        }
+
+        .code {
+            font: 12.5px var(--mono);
+            font-weight: 500;
+        }
+
+        [data-tone="ok"] {
+            color: var(--ok);
+        }
+
+        [data-tone="no"] {
+            color: var(--bad);
+        }
+
+        .raw {
+            display: grid;
+            justify-items: start;
+            gap: 7px;
+            padding: 4px 6px 12px 28px;
+        }
+
+        .raw pre {
+            width: 100%;
+            max-height: 210px;
+        }
+
+        .raw .does {
+            font-size: 12.5px;
+            color: var(--mute);
+            line-height: 1.4;
+        }
+
+        /* API key linked thread styling */
+
+        .apikey-feed {
+            list-style: none;
+            padding: 0;
+            flex: 1;
+            max-height: min(46svh, 390px);
+            overflow-y: auto;
+        }
+
+        .apikey-row {
+            position: relative;
+            display: grid;
+            grid-template-columns: 20px minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 10px;
+            padding: 9px 4px;
+            border-top: 1px solid var(--line);
+        }
+
+        .apikey-row:first-child {
+            border-top: 0;
+        }
+
+        .apikey-node {
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            align-self: stretch;
+        }
+
+        .apikey-node::before {
             content: "";
             position: absolute;
-            top: calc(50% - 3px);
-            left: -2.5px;
-            width: 6px;
-            height: 6px;
+            top: -10px;
+            bottom: -10px;
+            width: 2px;
+            background: color-mix(in srgb, var(--bad) 55%, transparent);
+        }
+
+        .apikey-row:first-child .apikey-node::before {
+            top: 50%;
+        }
+
+        .apikey-row:last-child .apikey-node::before {
+            bottom: 50%;
+        }
+
+        .apikey-row:only-child .apikey-node::before {
+            display: none;
+        }
+
+        .apikey-dot {
+            position: relative;
+            z-index: 1;
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
             background: var(--bad);
+        }
+
+        .apikey-badge {
+            font: 12px var(--mono);
+            color: var(--bad);
+            background: var(--bad-soft);
+            padding: 2px 6px;
+            border-radius: 4px;
         }
 
         @keyframes arrive {
@@ -256,256 +930,63 @@
             }
         }
 
-        .outcome {
-            display: flex;
-            flex-direction: column;
-            padding-block: 12px 14px;
-            border-top: 1px solid var(--line);
-        }
+        @media (max-width: 1100px) {
+            .stage {
+                grid-template-columns: 1fr;
+            }
 
-        .outcome h3 {
-            font-size: clamp(20px, 1.8vw, 26px);
-            font-weight: 600;
-            line-height: 1.1;
-            letter-spacing: -.035em;
-        }
+            /* Stacked, the payoff comes first and the controls follow. */
+            .stage>.panel:last-child {
+                order: -1;
+            }
 
-        .outcome>p {
-            margin-block: 5px 8px;
-            color: var(--mute);
-            font-size: 13px;
-            line-height: 1.35;
-        }
-
-        .details {
-            font-size: 14px;
-            line-height: 1.35;
-        }
-
-        .details>div {
-            display: flex;
-            gap: 12px;
-            padding-block: 3px;
-            border-top: 1px solid var(--line-soft);
-        }
-
-        .details dt {
-            flex: 0 0 5.25em;
-            color: var(--mute);
-        }
-
-        @media (min-height: 851px) {
-            :root {
-                --log-row: calc(clamp(24px, 3.15vh, 32px) + 4px);
+            .ledger,
+            .apikey-feed {
+                max-height: 360px;
             }
         }
 
-        #profile {
-            min-height: calc(6 * (1.35em + 7px));
-        }
-
-        #profile>div {
-            animation: arrive .32s ease-out both;
-        }
-
-        .outcome [data-requests] dt {
-            flex-basis: auto;
-        }
-
-        .outcome [data-requests] dd {
-            font: 13px/1.4 var(--mono);
-        }
-
-        .proof-strip {
-            display: flex;
-            gap: 10px;
-            min-height: 16px;
-        }
-
-        .details>div.visible {
-            flex-wrap: wrap;
-        }
-
-        .visible .proof-strip {
-            flex-basis: 100%;
-            margin-block: 6px 4px;
-        }
-
-        .strip-tile {
-            width: 16px;
-            height: 16px;
-            animation: arrive .32s ease-out both;
-        }
-
-        .rail {
-            display: grid;
-            gap: clamp(18px, 2.8vh, 34px);
-        }
-
-        .rail h2 {
-            margin-bottom: 6px;
-        }
-
-        .actions {
-            list-style: none;
-            padding: 0;
-        }
-
-        .actions li {
-            min-height: clamp(62px, 8vh, 75px);
-            display: grid;
-            grid-template-columns: 78px minmax(0, 1fr);
-            align-items: center;
-            gap: 12px;
-            border-bottom: 1px solid var(--line);
-        }
-
-        .actions li:last-child {
-            border-bottom: 0;
-        }
-
-        .actions strong {
-            display: block;
-            font-size: 14px;
-            font-weight: 500;
-        }
-
-        .actions p {
-            color: var(--mute);
-            font-size: 13px;
-            line-height: 1.3;
-        }
-
-        .coins {
-            display: grid;
-            grid-template-columns: repeat(5, 1fr);
-            gap: 2px;
-        }
-
-        .coin {
-            width: 100%;
-            height: auto;
-            aspect-ratio: 1;
-        }
-
-        .proof {
-            width: 42px;
-            height: 42px;
-            margin-inline: auto;
-        }
-
-        .check {
-            text-align: center;
-            color: var(--mute);
-            font: 500 12px/1.25 var(--mono);
-            white-space: pre-line;
-        }
-
-        .check::first-line {
-            color: var(--ink);
-        }
-
-        .enforcement {
-            padding: 0;
-        }
-
-        .enforcement h2 {
-            margin-bottom: 8px;
-        }
-
-        .tests {
-            font-size: 14px;
-        }
-
-        .tests>div {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) auto;
-            align-items: baseline;
-            gap: 8px;
-            padding-block: 9px;
-            border-top: 1px solid var(--line);
-        }
-
-        .tests dt {
-            color: var(--mute);
-        }
-
-        .tests dd {
-            font-weight: 500;
-            white-space: nowrap;
-        }
-
-        .tests code {
-            font: 400 13px var(--mono);
-            margin-inline-end: 4px;
-        }
-
-        .tests dd[data-pending] {
-            color: var(--mute);
-            font-weight: 400;
-        }
-
-        .platform {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1.5fr)) minmax(236px, 1fr);
-            gap: 10px clamp(20px, 2.65vw, 44px);
-            padding-block: clamp(12px, 1.8vh, 20px);
-            border-top: 1px solid var(--line);
-        }
-
-        .platform dt {
-            color: var(--mute);
-            font-size: 12px;
-        }
-
-        .platform dd {
-            font-size: 14px;
-            font-weight: 500;
-        }
-
-        @media (max-width: 970px) {
-            .intro {
+        @media (max-width: 640px) {
+            .top {
                 flex-direction: column;
-                align-items: start;
+                align-items: flex-start;
+                padding-block: 10px;
+                gap: 6px;
             }
 
-            .intro p {
-                flex: auto;
-                max-width: 38ch;
+            .brand-name,
+            #status {
+                white-space: nowrap;
             }
 
-            .demo {
+            .hero {
+                flex-direction: column;
+                align-items: flex-start;
+            }
+
+            .dossier-facts {
                 grid-template-columns: 1fr;
             }
 
-            .rail {
-                grid-template-columns: 1fr 1fr;
-                align-items: start;
+            .errand-btn {
+                grid-template-columns: 28px minmax(0, 1fr);
+                gap: 9px;
+                padding: 9px 10px;
             }
 
-            .platform {
-                grid-template-columns: repeat(3, minmax(0, 1fr));
-            }
-        }
-
-        @media (max-width: 590px) {
-            .showcase {
-                padding-inline: 16px;
+            .errand-icon {
+                width: 28px;
+                height: 28px;
             }
 
-            .comparison,
-            .rail,
-            .platform {
-                grid-template-columns: 1fr;
+            .errand-detail,
+            .cheat-desc,
+            .prove-ms {
+                display: none;
             }
 
-            .lane+.lane {
-                border-inline-start: 0;
-                border-top: 1px solid var(--line);
-            }
-
-            .platform {
-                gap: 10px;
+            .top nav {
+                gap: 12px;
             }
         }
     </style>
@@ -513,130 +994,111 @@
 </head>
 
 <body>
-    <div class="showcase">
-        <header class="masthead">
-            <span>pace-workers</span>
+    <div class="page">
+        <header class="top">
+            <div class="brand">
+                <span class="brand-name">pace-workers</span>
+                <span id="status" role="status">connecting</span>
+            </div>
             <nav aria-label="Project links">
+                <a href="https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/">PACE draft</a>
+                <a href="https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/">MOLE draft</a>
                 <a href="https://github.com/jaypopat/pace-workers/blob/main/docs/findings.md">Findings</a>
                 <a href="https://github.com/jaypopat/pace-workers">Source</a>
             </nav>
         </header>
 
-        <main>
-            <div class="header-block">
-                <header class="intro">
-                    <h1>Every request is a stranger</h1>
-                    <p>How IETF anonymous credits separate per-credential limits from identity.</p>
+        <section class="hero">
+            <div class="hero-copy">
+                <h1>Every request is a stranger</h1>
+                <p>Your AI agent pays per request with a zero-knowledge credit instead of an API key. The site can
+                    rate-limit and ban it without linking its requests into a profile.</p>
+            </div>
+            <button type="button" class="primary-btn" id="run-trip">Run 6 agent errands</button>
+        </section>
+
+        <main class="stage">
+            <section class="panel" aria-labelledby="agent-heading">
+                <header class="panel-head">
+                    <h2 id="agent-heading">Your agent</h2>
                 </header>
-                <p class="live-status" id="live-status" role="status" data-state="running">
-                    <span class="live-dot" aria-hidden="true"></span>
-                    <span id="live-text">Live — connecting to the Worker…</span>
-                </p>
-            </div>
 
-            <div class="demo">
-                <section class="comparison" aria-label="Trip-booking request comparison">
-                    <section class="lane" aria-labelledby="key-heading">
-                        <header class="lane-header">
-                            <h2 id="key-heading">With an API key</h2>
-                            <p><code class="key-id">agt_7f3a9c</code> on every request</p>
-                        </header>
-                        <ol class="stream" id="log-key" aria-label="API key requests"></ol>
-                        <div class="outcome">
-                            <h3>A linked travel profile</h3>
-                            <p>The shared ID ties the trip details to one agent.</p>
-                            <dl class="details" id="profile"></dl>
+                <div class="zone">
+                    <div class="wallet-bar">
+                        <div class="wallet-left">
+                            <div class="coins" id="coins" aria-hidden="true"></div>
+                            <span id="balance">0 of 10 credits</span>
                         </div>
-                    </section>
-
-                    <section class="lane" aria-labelledby="credits-heading">
-                        <header class="lane-header">
-                            <h2 id="credits-heading">With anonymous credits</h2>
-                            <p>A fresh zero-knowledge proof on every request</p>
-                        </header>
-                        <ol class="stream" id="log-mole" aria-label="Anonymous credit requests"></ol>
-                        <div class="outcome">
-                            <h3>No linked travel profile</h3>
-                            <p>The site sees each request. The proofs give it no shared ID.</p>
-                            <dl class="details" data-requests>
-                                <div class="visible">
-                                    <dt>Requests visible to the site</dt>
-                                    <dd id="request-count">0</dd>
-                                    <div class="proof-strip" id="proof-strip" aria-hidden="true"></div>
-                                </div>
-                                <div>
-                                    <dt>Requests these proofs link together</dt>
-                                    <dd>0</dd>
-                                </div>
-                            </dl>
-                        </div>
-                    </section>
-                </section>
-
-                <aside class="rail" aria-label="Anonymous credit protocol">
-                    <section aria-labelledby="credits-work">
-                        <h2 id="credits-work">How credits work</h2>
-                        <ol class="actions">
-                            <li>
-                                <div class="coins" id="coins" aria-hidden="true"></div>
-                                <div><strong>Get credits</strong>
-                                    <p>The site signs credits it can't recognize later.</p>
-                                </div>
-                            </li>
-                            <li>
-                                <canvas class="proof" id="proof" width="16" height="16" aria-hidden="true"></canvas>
-                                <div><strong>Spend a credit</strong>
-                                    <p>Your browser makes a fresh proof.</p>
-                                </div>
-                            </li>
-                            <li>
-                                <div class="check" id="check" aria-hidden="true">Waiting</div>
-                                <div><strong>Verify the proof</strong>
-                                    <p>The site checks that the request is paid.</p>
-                                </div>
-                            </li>
-                        </ol>
-                    </section>
-
-                    <div>
-                        <section class="enforcement" aria-labelledby="enforcement-heading">
-                            <h2 id="enforcement-heading">Still enforced</h2>
-                            <dl class="tests">
-                                <div>
-                                    <dt>Out of credits</dt>
-                                    <dd id="limit" data-pending>Waiting</dd>
-                                </div>
-                                <div>
-                                    <dt>Replayed request</dt>
-                                    <dd id="replay" data-pending>Waiting</dd>
-                                </div>
-                                <div>
-                                    <dt>Abusive request</dt>
-                                    <dd id="abuse" data-pending>Waiting</dd>
-                                </div>
-                            </dl>
-                        </section>
+                        <button type="button" class="ghost-btn" id="refill">Refill 10</button>
                     </div>
-                </aside>
-            </div>
-        </main>
+                </div>
 
-        <footer aria-label="Technology">
-            <dl class="platform">
-                <div>
-                    <dt>Infrastructure</dt>
-                    <dd>Cloudflare Workers + Durable Objects</dd>
+                <div class="zone">
+                    <div class="zone-head">
+                        <span class="zone-label">Errands</span>
+                        <span class="zone-hint">1 credit each, proved in your browser</span>
+                    </div>
+                    <ul class="errands" id="errands"></ul>
                 </div>
-                <div>
-                    <dt>Cryptography</dt>
-                    <dd>Zero-knowledge proofs</dd>
+
+                <div class="zone">
+                    <div class="zone-head">
+                        <span class="zone-label">Try to cheat</span>
+                    </div>
+                    <ol class="cheats" id="cheats" aria-label="Try to break the rules"></ol>
+                    <div class="verdict-box" id="verdict" role="status"></div>
                 </div>
-                <div>
-                    <dt>Protocol drafts</dt>
-                    <dd>IETF PACE + MOLE</dd>
+
+                <details class="terminal">
+                    <summary>Spend a credit from your terminal</summary>
+                    <div class="terminal-body">
+                        <p class="zone-hint">Make a proof here, send it with curl. Run it twice: 200, then 409.</p>
+                        <div><button type="button" class="ghost-btn" id="export">Make a proof for curl</button></div>
+                        <div id="curl-panel" hidden>
+                            <pre id="curl"></pre>
+                            <div class="row">
+                                <button type="button" class="text-btn" id="copy-curl">Copy</button>
+                                <button type="button" class="text-btn" id="recover">Get my credits back</button>
+                                <button type="button" class="text-btn" id="send-here">Spend it here</button>
+                            </div>
+                        </div>
+                        <p class="note" id="curl-note" role="status"></p>
+                    </div>
+                </details>
+            </section>
+
+            <section class="panel" aria-labelledby="site-heading">
+                <header class="panel-head">
+                    <h2 id="site-heading">What the site sees</h2>
+                    <div class="mode-switch" role="group" aria-label="Compare protocol view">
+                        <button type="button" class="mode-btn" id="mode-pace" data-mode="pace" aria-pressed="true">PACE
+                            / MOLE</button>
+                        <button type="button" class="mode-btn" id="mode-apikey" data-mode="apikey"
+                            aria-pressed="false">With an API key <span class="leak-pill"
+                                id="leak-count"></span></button>
+                    </div>
+                </header>
+
+                <div class="dossier" id="dossier" data-mode="pace">
+                    <div class="dossier-head">
+                        <span class="dossier-title" id="dossier-title">No linked profile</span>
+                        <span class="dossier-stats" id="stats">0 paid · 0 refused · 0 linked</span>
+                    </div>
+                    <p class="dossier-copy" id="dossier-copy"></p>
+                    <div class="tile-strip" id="dossier-body"></div>
+                    <div class="ban-banner" id="ban-banner"></div>
                 </div>
-            </dl>
-        </footer>
+
+                <div class="feed-zone">
+                    <div class="zone-head">
+                        <span class="zone-label" id="feed-label">Worker log</span>
+                        <span class="zone-hint" id="feed-hint">Click a row for the raw request</span>
+                    </div>
+                    <ol class="ledger" id="ledger" aria-live="polite"></ol>
+                    <ol class="apikey-feed" id="apikey-feed" hidden></ol>
+                </div>
+            </section>
+        </main>
     </div>
 </body>
 
