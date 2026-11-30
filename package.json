@@ -4,19 +4,21 @@
   "type": "module",
   "scripts": {
     "postinstall": "bun run build:deps",
-    "build:deps": "bun install --cwd deps/act-ts --no-save && bun run --cwd deps/act-ts build",
+    "build:deps": "bun install --cwd deps/act-ts --no-save && bun run --cwd deps/act-ts build && bun install --cwd deps/poppy-agent --no-save && bun run --cwd deps/poppy-agent build",
     "dev": "cf dev",
     "build": "cf build",
     "deploy": "cf deploy",
     "types": "cf workers types",
     "typecheck": "cf workers types && tsc -p . && tsc -p scripts",
-    "client": "bun scripts/client.ts"
+    "client": "bun scripts/client.ts",
+    "poppy": "bun scripts/poppy-probe.ts"
   },
   "dependencies": {
     "act-ts": "link:deps/act-ts/packages/act-ts"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.0-rc.7",
+    "@descope/poppy-agent": "link:deps/poppy-agent",
     "@types/bun": "1.4.5",
     "cf": "1.0.0-rc.6",
     "typescript": "7.0.2",

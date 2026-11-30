@@ -69,6 +69,40 @@ What the numbers say:
 - Redemptions use one global context, so they would be linkable across Moderators ([MOLE #182](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/182)).
 - The crypto library is experimental and unaudited.
 
+## Poppy + MOLE friction log
+
+`scripts/poppy-probe.ts` runs the real `@descope/poppy-agent` SDK (Poppy 1.0, submodule `deps/poppy-agent` at `a261110`) against a local `cf dev` Moderator. An in-process gateway serves `https://site.example` and its issuer `https://auth.site.example`. It serves Poppy 1.0 discovery, an OpenAPI description that lists `https://site.example/resource`, OAuth metadata and a token endpoint. It proxies `/config`, `/issue` and `/resource` to the Moderator. It records each request as the agent sent it, and the probe verifies Web Bot Auth signatures by rebuilding the RFC 9421 signature base. All 25 checks pass (2026-11-30).
+
+Behind the gateway, the Moderator binds `request_context` to the URL it receives, `GET http://localhost:5173/resource`, not the URL the agent requested. The spend verifies because the wrapper proves against the Challenge it was served.
+
+Three claims about the SDK, checked at `a261110`:
+
+| Claim | Evidence |
+| --- | --- |
+| `@descope/poppy-agent` is not on npm | `registry.npmjs.org/@descope%2Fpoppy-agent` returns 404, so this repo links the submodule |
+| `Session` deletes a caller's `Authorization` header | `session.ts:259` in `fetchPage()` on every request, `session.ts:395` in `fetch()` when it has no token. Probe scenario 1 |
+| A 401 without `error="invalid_token"` keeps the access token | `session.ts:470` invalidates and refreshes only on `invalid_token`. Probe scenario 5 |
+
+What the probe observed:
+
+1. **`Authorization` collides when the User is signed in.** Chris Wood raised this in [MOLE #186](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/186). A signed-in request carries `Authorization: Bearer`, and the MOLE presentation needs the same header, so the fetch wrapper overwrites the token. Two Poppy bindings then break. The `ath` claim in `Poppy-Session` no longer matches `Authorization`. The Web Bot Auth signature covers `"authorization"` whenever a token is present (`operator.ts:48`), so it fails verification. The Moderator still answers 200, since it reads only the Mole parameters.
+2. **Signed-out stripping pushes MOLE below `PoppyAgent`.** `fetch()` and `fetchPage()` drop an `Authorization` header the caller passes, and the SDK's model-facing tools refuse one outright (`tools.ts:96`). The only place left for the presentation is the `fetch` option, which runs after `signOperator()`. `Signature-Input` then covers `@authority`, `poppy-session` and `signature-agent`, and `Authorization: Mole` goes unsigned. The wrapper's retry also resends the first request's Session JWT, with the same `jti`, and the same signature nonce. The SDK sends a fresh Session JWT on each request (`session.ts:121`), so a site that rejects a reused `jti` or nonce would refuse the retry.
+3. **`scopesNeeded()` ignores the challenge scheme.** `challenge.ts:81-86` returns `challenge.scope ?? ""` for any 401 whose chosen challenge has no `error`. A Moderator 401 carries only `Mole challenge-0001=...`, so `scopesNeeded()` returns `""`. The SDK's tools read any defined result as a sign-in request (`tools.ts:381`), so an agent would start an OAuth sign-in to answer a credit challenge. With `Mole challenge-0001="...", Bearer scope="orders:read"`, `authChallenge()` picks the Mole challenge because it comes first, and `scopesNeeded()` returns `""` instead of `orders:read`.
+4. **`Poppy-Session` links unlinkable spends.** Its `sub` is the pairwise User ID the agent stores for each site, so it stays the same across Sessions. Two spends in two Sessions carried the same `sub` with different `sid` values. Sending `/issue` through `session.fetch()` would add that `sub` to issuance too (`session.ts:367`), which links a credential to its spends. The probe sends `/issue` with plain `fetch`, and the wire shows no `Poppy-Session` or `Signature` on it.
+5. **Poppy, Web Bot Auth and MOLE together send 3679 header bytes per signed-out spend.** Measured on the scenario 2 retry at `L = 8`:
+
+| Header | Value bytes |
+| --- | --- |
+| `poppy-session` | 1222 |
+| `poppy-version` | 3 |
+| `signature-input` | 207 |
+| `signature` | 95 |
+| `signature-agent` | 69 |
+| `authorization` (`L = 8` presentation) | 1981 |
+| All six as HTTP/1.1 field lines | 3679 |
+
+Poppy and Web Bot Auth take 1681 of those bytes and MOLE takes 1998. At `L = 32` the presentation grows from 1956 to 6084 base64url characters (measured locally with `act-ts`), 4128 more, so the request carries 7807 header bytes.
+
 ## Run it
 
 ```sh
@@ -78,13 +112,14 @@ cp .dev.vars.example .dev.vars   # set MOLE_SEED to a long random string
 bun test                         # wire codec unit tests (src/*.test.ts)
 bun run dev                      # cf dev, on http://localhost:5173
 bun run client http://localhost:5173 40
+bun run poppy http://localhost:5173    # Poppy + MOLE probe (scripts/poppy-probe.ts)
 ```
 
 Deploy with `bun run deploy`. To set or rotate the seed, pass it with the deploy: `printf 'MOLE_SEED=%s\n' "$(openssl rand -hex 32)" > .secrets.env && bun run deploy --secrets-file .secrets.env`. Rotating the seed invalidates every issued credential.
 
-Tooling: Bun installs packages and runs the client. `cf` (configured by `cloudflare.config.ts`, bundled by Vite) runs dev, build and deploy under Node, because `cf` can't load its config on Bun. `bun run typecheck` regenerates `.cloudflare/types` and checks the Worker and the client separately, since they target different runtimes. The unit tests are checked with the client, because they run on Bun. The Worker reaches its Durable Object through `ctx.exports.Nullifiers`, so the class needs no binding.
+Tooling: Bun installs packages and runs the scripts. `cf` (configured by `cloudflare.config.ts`, bundled by Vite) runs dev, build and deploy under Node, because `cf` can't load its config on Bun. `bun run typecheck` regenerates `.cloudflare/types` and checks the Worker and `scripts/` separately, since they target different runtimes. The unit tests are checked with `scripts/`, because they run on Bun. The Worker reaches its Durable Object through `ctx.exports.Nullifiers`, so the class needs no binding.
 
-`act-ts` and `sigma-proofs` come from the [thibmeu/act-ts](https://github.com/thibmeu/act-ts) submodule at `deps/act-ts` (neither package is published to npm). `bun install` builds the submodule into its gitignored `dist/` directory via `postinstall` and symlinks `act-ts` with `link:`. EC-ACT key derivation needs a 48-byte seed, so the Worker uses SHA-384 of `MOLE_SEED`.
+`act-ts` and `sigma-proofs` come from the [thibmeu/act-ts](https://github.com/thibmeu/act-ts) submodule at `deps/act-ts` (neither package is published to npm). `@descope/poppy-agent` comes from the [descope/poppy-agent](https://github.com/descope/poppy-agent) submodule at `deps/poppy-agent`, since npm returns 404 for it. `bun install` builds both submodules into their gitignored `dist/` directories via `postinstall` and symlinks them with `link:`. EC-ACT key derivation needs a 48-byte seed, so the Worker uses SHA-384 of `MOLE_SEED`.
 
 ## Related
 

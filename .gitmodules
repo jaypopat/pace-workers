@@ -1,3 +1,6 @@
 [submodule "deps/act-ts"]
 	path = deps/act-ts
 	url = https://github.com/thibmeu/act-ts
+[submodule "deps/poppy-agent"]
+	path = deps/poppy-agent
+	url = https://github.com/descope/poppy-agent
