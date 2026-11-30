@@ -40,6 +40,8 @@ export const POPPY_HEADERS: readonly { name: string; bytes: number; mole: boolea
   { name: "authorization (MOLE)", bytes: 1981, mole: true },
 ];
 export const POPPY_TOTAL_BYTES = 3679;
+// The same request split by whole header lines, names included.
+export const POPPY_SPLIT = { identity: 1681, mole: 1998 } as const;
 
 const toneOf = (status: number): Tone => (status === 200 ? "ok" : status === 409 ? "info" : "bad");
 const moleParam = (r: Response, name: string) => parseMole(r.headers.get("mole-credential"))?.get(name);
@@ -106,7 +108,7 @@ export async function connect(origin: string) {
         received: [["mole-credential", "response-0001=\"…\""]],
         balance: balance(),
         summary: `${balance()} credits, blind-signed`,
-        note: "The Moderator signed your credits without seeing them, so it can't tell yours apart from anyone else's.",
+        note: "The Moderator signed your credits without seeing them, so it can't tell them apart from anyone else's.",
       };
     },
 
@@ -146,7 +148,7 @@ export async function connect(origin: string) {
         balance: balance(),
         nullifier: last.nullifier,
         summary: r.status === 409 ? "already spent, answered from the store" : `unexpected ${r.status}`,
-        note: "Same bytes again. The store already has that nullifier, so the Moderator returns the recorded answer without verifying the proof again.",
+        note: "The store already has this nullifier, so the Moderator returns the recorded answer without checking the proof again.",
       };
     },
 
@@ -184,8 +186,9 @@ export async function connect(origin: string) {
         sent: [["authorization", `Mole recovery-0001="${handle}"`]],
         received: update === undefined ? [] : [["mole-credential", `update-0001="${update}"`]],
         balance: balance(),
+        nullifier: last.nullifier,
         summary: r.ok ? `${last.recoveryHandle.length}-byte handle, recorded refund returned` : `not found (${r.status})`,
-        note: "If a response gets lost, the 96-byte recovery handle fetches the recorded refund, so credits never vanish in transit.",
+        note: "If a response gets lost, the 96-byte recovery handle fetches the recorded refund, so you keep your credits.",
       };
     },
 
@@ -200,7 +203,7 @@ export async function connect(origin: string) {
         received: [],
         balance: balance(),
         summary: `${POPPY_TOTAL_BYTES} header bytes, Authorization collides`,
-        note: "A signed-in Poppy agent sends Authorization: Bearer, and MOLE needs the same header. The wrapper overwrites the token, which breaks the Poppy session binding and the Web Bot Auth signature. Measured with scripts/poppy-probe.ts; discussed in MOLE #186.",
+        note: "A signed-in Poppy agent sends its login token in the Authorization header, and MOLE needs that header too. The credit overwrites the token, which breaks the agent's Web Bot Auth signature. These sizes were measured with the real Poppy SDK. MOLE #186 discusses a fix.",
       };
     },
   };

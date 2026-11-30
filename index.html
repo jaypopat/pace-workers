@@ -1,118 +1,93 @@
 <!doctype html>
 <html lang="en">
-
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>Anonymous agent credits</title>
-    <meta name="description"
-        content="Spend anonymous MOLE credits from your browser against a live Moderator on Cloudflare Workers.">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link
-        href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Martian+Mono:wght@400;600;800&display=swap"
-        rel="stylesheet">
-    <link rel="stylesheet" href="/web/style.css">
-    <script type="module" src="/web/main.ts"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anonymous agent credits</title>
+<meta name="description" content="Rate-limit an AI agent without knowing who it is. Spend real anonymous MOLE credits from your browser against a live Moderator on Cloudflare Workers.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Martian+Mono:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/web/style.css">
+<script type="module" src="/web/main.ts"></script>
 </head>
-
 <body>
-    <div class="wrap">
-        <h1>Rate-limit an agent without knowing who it is</h1>
-        <p class="lede">Your browser holds 10 anonymous credits. Each request spends one with a zero-knowledge proof.
-            The site can stop abuse, but it can't link two requests to each other or to you.</p>
+<header class="top wrap">
+  <span class="mark">pace-workers</span>
+  <nav>
+    <a href="https://github.com/jaypopat/pace-workers/blob/main/docs/findings.md">Findings</a>
+    <a href="https://github.com/jaypopat/pace-workers">Source</a>
+  </nav>
+</header>
 
-        <!-- A: story -->
-        <section class="variant" id="A">
-            <div class="A-grid">
-                <ol class="A-steps" id="A-steps"></ol>
-                <aside class="A-side">
-                    <div class="box">
-                        <div class="label">Credits in your browser</div><canvas class="dither" id="A-bal"></canvas>
-                    </div>
-                    <div class="box">
-                        <div class="label" style="margin-bottom:10px">What the Moderator stored: one nullifier per spend
-                        </div>
-                        <div class="wall" id="A-wall"></div>
-                    </div>
-                    <div class="box">
-                        <div class="label" style="margin-bottom:6px">Last exchange</div>
-                        <div class="kv" id="A-kv"></div>
-                    </div>
-                </aside>
-            </div>
-        </section>
+<main class="wrap">
+  <section class="hero">
+    <h1>Rate-limit an agent without knowing who it is</h1>
+    <p class="lede">AI agents are starting to browse on people's behalf. Sites need to limit them, but an API key tells the site who you are on every request. Anonymous credits let a site cap usage and stop abuse without learning who is behind it.</p>
+    <div class="logs">
+      <figure class="log">
+        <figcaption><b>With an API key</b>Every request carries the same key, so the site can join them into a profile of you.</figcaption>
+        <ul id="log-key"></ul>
+      </figure>
+      <figure class="log">
+        <figcaption><b>With anonymous credits</b>Every request carries a fresh proof. The site learns that you have credit, and nothing else.</figcaption>
+        <ul id="log-mole"></ul>
+      </figure>
+    </div>
+  </section>
 
-        <!-- B: lanes -->
-        <section class="variant" id="B">
-            <div class="B-bar" id="B-bar"></div>
-            <div class="B-board">
-                <div class="B-head">
-                    <div>
-                        <h4>Your browser</h4>
-                        <div class="sub">holds credits, makes proofs</div>
-                    </div>
-                    <div>
-                        <h4>Moderator</h4>
-                        <div class="sub">a Worker that verifies spends</div>
-                    </div>
-                    <div>
-                        <h4>Nullifier store</h4>
-                        <div class="sub">a Durable Object, SQLite</div>
-                    </div>
-                </div>
-                <div class="B-seq" id="B-seq">
-                    <div class="rail3"></div>
-                </div>
-            </div>
-            <div class="B-bottom">
-                <div>
-                    <div class="B-bal"><canvas class="dither" id="B-bal" data-max="150"></canvas>
-                        <div>
-                            <div class="label">credits left</div>
-                            <div class="note" id="B-note" style="margin-top:4px">Start by asking the Moderator for
-                                credits.</div>
-                        </div>
-                    </div>
-                    <div class="label" style="margin:22px 0 10px">Nullifiers in the store</div>
-                    <div class="wall" id="B-wall"></div>
-                </div>
-                <div>
-                    <div class="label" style="margin-bottom:6px">Selected message</div>
-                    <div class="kv" id="B-kv"></div>
-                </div>
-            </div>
-        </section>
+  <section class="try">
+    <h2>Try it with real credits</h2>
+    <p class="sub">Your browser runs the MOLE protocol against a live Moderator on Cloudflare Workers. Every proof and every response on this page is real.</p>
 
-        <!-- C: console -->
-        <section class="variant" id="C">
-            <div class="C-grid">
-                <div>
-                    <div class="C-term">
-                        <div class="C-out" id="C-out"></div>
-                        <form class="C-in" id="C-form"><span>&gt;</span><input id="C-input" autocomplete="off"
-                                spellcheck="false" placeholder="issue, spend, replay, abuse, recover, poppy"></form>
-                    </div>
-                    <div class="C-chips" id="C-chips"></div>
-                </div>
-                <aside class="C-side">
-                    <div>
-                        <div class="label">Credits in your browser</div><canvas class="dither" id="C-bal"></canvas>
-                    </div>
-                    <div>
-                        <div class="label" style="margin-bottom:10px">What the Moderator stored</div>
-                        <div class="wall" id="C-wall"></div>
-                    </div>
-                    <div id="C-note" class="note" style="color:var(--mute)"></div>
-                </aside>
-            </div>
-        </section>
+    <div class="stage" id="stage">
+      <div class="actor" data-actor="you">
+        <h3>You</h3><p class="role">your browser</p>
+        <div class="node-row"><span class="node"></span></div>
+        <div class="body" id="wallet"><div class="coins"></div><p class="wallet-label"></p></div>
+      </div>
+      <div class="actor" data-actor="mod">
+        <h3>Moderator</h3><p class="role">a Cloudflare Worker</p>
+        <div class="node-row"><span class="node"></span></div>
+        <div class="body"><pre class="mod-status"></pre></div>
+      </div>
+      <div class="actor" data-actor="ledger">
+        <h3>Ledger</h3><p class="role">a Durable Object</p>
+        <div class="node-row"><span class="node"></span></div>
+        <div class="body" id="ledger"><div class="tiles"></div><p class="ledger-label"></p></div>
+      </div>
     </div>
 
-    <div class="switch" role="group" aria-label="Prototype variant">
-        <button data-v="A">1 Story</button><button data-v="B">2 Lanes</button><button data-v="C">3 Console</button>
+    <ol class="rail" id="rail" aria-label="Steps"></ol>
+    <div class="panel" aria-live="polite">
+      <h3 id="step-title"></h3>
+      <p id="step-intro" class="intro"></p>
+      <div class="row">
+        <button class="btn primary" id="action"></button>
+        <button class="btn" id="next" hidden>Next step</button>
+      </div>
+      <p id="outcome" class="outcome"></p>
+      <div id="extra"></div>
+      <div id="free" hidden>
+        <div class="row" id="free-actions"></div>
+        <button class="link" id="restart">Start over</button>
+      </div>
     </div>
+    <details class="wire">
+      <summary>Show the HTTP messages</summary>
+      <div class="wire-body" id="wire-body">Nothing sent yet.</div>
+    </details>
+  </section>
 
+  <section class="notes">
+    <h2>What this demo simplifies</h2>
+    <ul>
+      <li>Anyone can get new credits here. A real deployment needs an Anchor, a party that decides who gets credits and how many.</li>
+      <li>Your browser flags itself in the Misbehave step. A real site would make that call.</li>
+      <li>The identity step shows header sizes measured with the real Poppy SDK. Poppy itself doesn't run in your browser.</li>
+    </ul>
+    <p>The protocol comes from two IETF drafts, <a href="https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/">PACE</a> and <a href="https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/">MOLE</a>. The measurements behind this page are in the <a href="https://github.com/jaypopat/pace-workers/blob/main/docs/findings.md">findings</a>.</p>
+  </section>
+</main>
 </body>
-
 </html>
