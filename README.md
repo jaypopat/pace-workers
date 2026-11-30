@@ -18,21 +18,21 @@ Live: `https://pace-moderator.incident-agent.workers.dev`
 
 Nullifiers live in a Durable Object namespace sharded by nullifier prefix (`SHARD_HEX_CHARS`: 0 = one object, 1 = 16, 2 = 256). Each row is keyed by `key_id:nullifier` and holds the presentation digest and the recorded update. Atomicity is only needed per nullifier, so shards never coordinate.
 
-## Results on deployed Workers (2026-11-29)
+## Results on deployed Workers (2026-11-30)
 
-Deployed numbers below come from the Workers Paid deployment before the `-01` wire alignment (which adds a pre-verify Durable Object lookup and a 32-byte `key_id`, taking presentation size from 1914 to 1956 base64url characters).
+Measured on Workers Paid against `https://pace-moderator.incident-agent.workers.dev` (version `df59d0b4`, MOLE `-01` wire format with 1 shard). All 10 checks in `scripts/client.ts` and all 24 checks in `scripts/poppy-probe.ts` pass against the live Worker. The pre-`-01` 1-DO-RPC and 256-shard rows below come from the prior deploy on the same account for comparison.
 
 | Measure | Value | Source |
 | --- | --- | --- |
-| CPU per budgeted `/resource` (1 shard, n = 102) | p50 18 ms, p95 33 ms, max 46 ms | Workers Observability `$workers.cpuTimeMs` |
-| Wall time per budgeted `/resource` (1 shard, n = 102) | p50 41 ms, p95 70 ms | Workers Observability `$workers.wallTimeMs` |
-| CPU per budgeted `/resource` (256 shards, n = 153) | p50 25 ms, p95 48 ms, max 59 ms | Workers Observability `$workers.cpuTimeMs` |
-| Wall time per budgeted `/resource` (256 shards, n = 153) | p50 258 ms, p95 381 ms | Workers Observability `$workers.wallTimeMs` |
-| CPU for `/issue` (n = 35) | p50 5 ms, p95 82 ms, max 86 ms | Workers Observability `$workers.cpuTimeMs` |
-| CPU for rejected `/resource` 401 (n = 5) | p50 31 ms, p95 53 ms | Workers Observability `$workers.cpuTimeMs` |
-| Durable Object SQLite CPU (n = 11) | p50 1 ms, p95 2 ms | Workers Observability (`durableObject`) |
-| Round trip from the client, 1 shard | 75 to 84 ms | client-side median |
+| CPU per budgeted `/resource` (1 shard, `-01`, n = 112) | p50 18 ms, p95 26 ms, max 30 ms | Workers Observability `$workers.cpuTimeMs` |
+| Wall time per budgeted `/resource` (1 shard, `-01`, 2 DO RPCs, n = 112) | p50 62 ms, p95 85 ms | Workers Observability `$workers.wallTimeMs` |
+| Replay `/resource` 409 (lookup before verify, n = 1) | 1 ms CPU, 28 ms wall | Workers Observability |
+| CPU for `/issue` (`-01`, n = 12) | p50 3 ms, p95 41 ms | Workers Observability `$workers.cpuTimeMs` |
+| Round trip from the client (1 shard, `-01`, n = 109) | median 101 ms | `scripts/client.ts` |
 | Presentation size (`L = 8`, with `key_id`) | 1956 base64url chars (1467 bytes) | `scripts/client.ts` |
+| Prior deploy: 1 shard, 1 DO RPC (pre-`-01`, n = 102) | CPU p50 18 ms (p95 33 ms), wall p50 41 ms (p95 70 ms) | Workers Observability |
+| Prior deploy: 256 shards, 1 DO RPC (pre-`-01`, n = 153) | CPU p50 25 ms (p95 48 ms), wall p50 258 ms (p95 381 ms) | Workers Observability |
+| Prior deploy: Durable Object SQLite CPU (n = 11) | p50 1 ms, p95 2 ms | Workers Observability (`durableObject`) |
 
 ### Where the CPU goes
 
@@ -55,9 +55,10 @@ Local profiling in `workerd`, Bun 1.4.4, and Node 24.11.1 (same 16-core Linux ho
 
 What the numbers say:
 
-- **Budgeted spends exceed the Workers Free plan's 10 ms CPU limit even on WebCrypto.** At `L = 8`, deployed `cpuTimeMs` is 18 ms p50 and 33 ms p95 on Workers Paid. Cutting below 10 ms on Workers requires fewer JS-to-BoringSSL crossings or a native/WASM P-256 multi-scalar multiplication primitive rather than 242 individual WebCrypto calls.
+- **Budgeted spends exceed the Workers Free plan's 10 ms CPU limit even on WebCrypto.** At `L = 8`, deployed `cpuTimeMs` is 18 ms p50 and 26 ms p95 on Workers Paid. Cutting below 10 ms on Workers requires fewer JS-to-BoringSSL crossings or a native/WASM P-256 multi-scalar multiplication primitive rather than 242 individual WebCrypto calls.
+- **Lookup-before-verify trades fresh-spend latency for replay CPU.** Following Section 5.2.3.2 literally (DO `lookup` before `verifySpend`, DO `record` after `issueRefund`) drops replay 409 CPU from 25 ms to 1 ms, but adds a second Durable Object RPC on every fresh spend, taking Worker wall time from 41 ms p50 to 62 ms p50 (`+21 ms`) and client RTT from ~80 ms to 101 ms. When replays are rare and the DO sits in another colo, optimistic verify plus a single atomic `record` saves one DO hop per spend.
 - **Sharding hurts at low volume.** With 256 shards, nearly every spend hits a cold Durable Object, taking wall time from 41 ms p50 to 258 ms p50 (and 70 ms p95 to 381 ms p95). Shard only when one object's write throughput is the bottleneck.
-- **In-Worker timers hide both JS and WebCrypto CPU.** In deployed Workers, `performance.now()` did not advance across `verifySpend` or `issueRefund` (verify timer read 0 ms), so the earlier 23 ms in-Worker server timer measured only the Durable Object RPC. True Worker wall time (`$workers.wallTimeMs`) is 41 ms p50 (18 ms crypto CPU plus about 23 ms DO RPC).
+- **In-Worker timers hide both JS and WebCrypto CPU.** In deployed Workers, `performance.now()` did not advance across `verifySpend` (`x-moderator-verify-ms` reads `0.0`), so single-RPC server timers measured only the Durable Object RPC. Use `$workers.cpuTimeMs` and `$workers.wallTimeMs` from Workers Observability instead.
 
 ## What is not real yet
 
