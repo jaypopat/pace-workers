@@ -136,6 +136,7 @@ How `/resource` answers a presentation:
 
 | Case | Status |
 | --- | --- |
+| A malformed Mole credential: noncanonical base64url, mixed or duplicate operations, or a payload name without a four-digit type | 400 |
 | A valid spend | 200, with the refund |
 | The exact same presentation again | 409, with the recorded refund and no new verification |
 | Different bytes for a nullifier already recorded | 401 |

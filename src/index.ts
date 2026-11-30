@@ -10,7 +10,7 @@ import {
   type ModeratorIdentity,
   type ParsedPresentation,
 } from "./moderator.ts";
-import { b64u, formatMole, hex, parseMole } from "./mole-http.ts";
+import { formatMole, hex, parseMoleAuthorization, type MoleOperation } from "./mole-http.ts";
 import { bytesEqual, decodeRecoveryHandle, type RecoveryHandle } from "./mole-wire.ts";
 import { nullifierSlot } from "./nullifiers.ts";
 
@@ -42,20 +42,14 @@ async function handleIssue(
   ctx: ExecutionContext,
   identity: ModeratorIdentity,
 ): Promise<Response> {
-  const params = parseMole(req.headers.get("authorization"));
-  const recovery = params?.get("recovery-0001");
-  const redeem = params?.get("redeem-0001");
-  const request = params?.get("credential-request-0001");
-  if (recovery !== undefined && redeem === undefined && request === undefined) {
-    return handleRecovery(env, ctx, identity, recovery);
-  }
-  if (recovery === undefined && redeem === "" && request !== undefined) {
-    return handleIssuance(identity, request);
-  }
+  const operation = readOperation(req);
+  if (operation instanceof Response) return operation;
+  if (operation.kind === "recover") return handleRecovery(env, ctx, identity, operation.handle);
+  if (operation.kind === "issue") return handleIssuance(identity, operation.request);
   return malformed("malformed\n");
 }
 
-async function handleIssuance(identity: ModeratorIdentity, request: string): Promise<Response> {
+async function handleIssuance(identity: ModeratorIdentity, request: Uint8Array): Promise<Response> {
   let response: string;
   try {
     response = await issueCredential(identity, request);
@@ -69,11 +63,11 @@ async function handleRecovery(
   env: Env,
   ctx: ExecutionContext,
   identity: ModeratorIdentity,
-  encodedHandle: string,
+  encodedHandle: Uint8Array,
 ): Promise<Response> {
   let handle: RecoveryHandle;
   try {
-    handle = decodeRecoveryHandle(b64u.decode(encodedHandle));
+    handle = decodeRecoveryHandle(encodedHandle);
   } catch (err) {
     return malformed(`invalid recovery handle: ${errorMessage(err)}\n`);
   }
@@ -91,15 +85,17 @@ async function handleResource(
   ctx: ExecutionContext,
   identity: ModeratorIdentity,
 ): Promise<Response> {
-  const presentation = parseMole(req.headers.get("authorization"))?.get("presentation-0001");
-  if (presentation === undefined) {
+  const operation = readOperation(req);
+  if (operation instanceof Response) return operation;
+  if (operation.kind === "none") {
     return new Response("baseline\n", { headers: { "www-authenticate": challengeHeader(req.method, req.url) } });
   }
+  if (operation.kind !== "present") return malformed(`${operation.kind} belongs at /issue\n`);
 
   const t0 = performance.now();
   let parsed: ParsedPresentation;
   try {
-    parsed = await parsePresentation(identity, presentation);
+    parsed = await parsePresentation(identity, operation.presentation);
   } catch (err) {
     return unauthorized(req, `invalid presentation: ${errorMessage(err)}\n`);
   }
@@ -161,6 +157,14 @@ function credentialResponse(
 
 function unauthorized(req: Request, body: string): Response {
   return new Response(body, { status: 401, headers: { "www-authenticate": challengeHeader(req.method, req.url) } });
+}
+
+function readOperation(req: Request): MoleOperation | Response {
+  try {
+    return parseMoleAuthorization(req.headers.get("authorization"));
+  } catch (err) {
+    return malformed(`malformed: ${errorMessage(err)}\n`);
+  }
 }
 
 function malformed(body: string): Response {

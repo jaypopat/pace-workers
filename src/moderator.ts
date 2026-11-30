@@ -81,8 +81,8 @@ export function buildChallenge(method: string, url: string): Uint8Array<ArrayBuf
 export const challengeHeader = (method: string, url: string): string =>
   formatMole({ "challenge-0001": b64u.encode(buildChallenge(method, url)) });
 
-export async function issueCredential(identity: ModeratorIdentity, encodedIssuanceRequest: string): Promise<string> {
-  const issuance = decodeIssuanceRequest(b64u.decode(encodedIssuanceRequest));
+export async function issueCredential(identity: ModeratorIdentity, issuanceRequest: Uint8Array): Promise<string> {
+  const issuance = decodeIssuanceRequest(issuanceRequest);
   if (issuance.truncatedKeyId !== identity.truncatedKeyId) {
     throw new Error(`no active key with truncated_key_id ${issuance.truncatedKeyId}`);
   }
@@ -96,9 +96,8 @@ export async function issueCredential(identity: ModeratorIdentity, encodedIssuan
 
 export async function parsePresentation(
   identity: ModeratorIdentity,
-  encodedPresentation: string,
+  rawBytes: Uint8Array<ArrayBuffer>,
 ): Promise<ParsedPresentation> {
-  const rawBytes = b64u.decode(encodedPresentation);
   const { keyId, spend: spendBytes } = decodePresentation(rawBytes);
   if (!bytesEqual(keyId, identity.keyId)) throw new Error("key_id names no active key");
   return {
