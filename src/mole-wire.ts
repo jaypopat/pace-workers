@@ -1,12 +1,3 @@
-export interface ModeratorConfig {
-  pk: string;
-  keyId: string;
-  credentialContext: string;
-  L: number;
-  cost: number;
-  maxTopUp: number;
-}
-
 /** EC-ACT Challenge (draft-jms-mole-protocols-01, Section 5.2.3). */
 export interface Challenge {
   spendAmount: bigint;
@@ -45,30 +36,6 @@ const DIGEST_BYTES = 32;
 const RECOVERY_HANDLE_BYTES = KEY_ID_BYTES + NULLIFIER_BYTES + DIGEST_BYTES;
 
 const encoder = new TextEncoder();
-
-export const b64u = {
-  encode: (bytes: Uint8Array): string => bytes.toBase64({ alphabet: "base64url", omitPadding: true }),
-  decode: (text: string): Uint8Array => Uint8Array.fromBase64(text, { alphabet: "base64url" }),
-};
-
-export const hex = (bytes: Uint8Array): string => bytes.toHex();
-
-export function parseMole(header: string | null): Map<string, string> | null {
-  if (!header?.startsWith("Mole ")) return null;
-  const params = new Map<string, string>();
-  for (const [, name, value] of header.slice(5).matchAll(/([A-Za-z0-9-]+)="([^"]*)"/g)) {
-    if (name === undefined || value === undefined) continue;
-    const key = name.toLowerCase();
-    if (params.has(key)) return null;
-    params.set(key, value);
-  }
-  return params;
-}
-
-export const formatMole = (params: Record<string, string>): string =>
-  `Mole ${Object.entries(params)
-    .map(([name, value]) => `${name}="${value}"`)
-    .join(", ")}`;
 
 // QUIC variable-length integers (RFC 9000, Section 16), the length prefix of opaque x<V>.
 
@@ -144,7 +111,7 @@ class Reader {
   }
 }
 
-function concat(...parts: Uint8Array[]): Uint8Array {
+function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
   let offset = 0;
   for (const part of parts) {
@@ -154,15 +121,15 @@ function concat(...parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function u64(value: bigint): Uint8Array {
+function u64(value: bigint): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(8);
   new DataView(out.buffer).setBigUint64(0, value);
   return out;
 }
 
-const vector = (bytes: Uint8Array): Uint8Array => concat(encodeVarInt(bytes.length), bytes);
+const vector = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => concat(encodeVarInt(bytes.length), bytes);
 
-export const encodeChallenge = (c: Challenge): Uint8Array =>
+export const encodeChallenge = (c: Challenge): Uint8Array<ArrayBuffer> =>
   concat(u64(c.spendAmount), u64(c.maxTopUp), vector(c.credentialContext), vector(c.requestContext));
 
 export function decodeChallenge(bytes: Uint8Array): Challenge {
@@ -177,7 +144,7 @@ export function decodeChallenge(bytes: Uint8Array): Challenge {
   return challenge;
 }
 
-export const encodeIssuanceRequest = (m: IssuanceRequest): Uint8Array =>
+export const encodeIssuanceRequest = (m: IssuanceRequest): Uint8Array<ArrayBuffer> =>
   concat(Uint8Array.of(m.truncatedKeyId), vector(m.credentialContext), m.request);
 
 export function decodeIssuanceRequest(bytes: Uint8Array): IssuanceRequest {
@@ -185,7 +152,7 @@ export function decodeIssuanceRequest(bytes: Uint8Array): IssuanceRequest {
   return { truncatedKeyId: r.u8(), credentialContext: r.vector(), request: r.rest() };
 }
 
-export const encodePresentation = (m: PresentationAndUpdate): Uint8Array => concat(m.keyId, m.spend);
+export const encodePresentation = (m: PresentationAndUpdate): Uint8Array<ArrayBuffer> => concat(m.keyId, m.spend);
 
 export function decodePresentation(bytes: Uint8Array): PresentationAndUpdate {
   const r = new Reader(bytes);
@@ -195,7 +162,7 @@ export function decodePresentation(bytes: Uint8Array): PresentationAndUpdate {
   return { keyId, spend };
 }
 
-export const encodeRecoveryHandle = (h: RecoveryHandle): Uint8Array =>
+export const encodeRecoveryHandle = (h: RecoveryHandle): Uint8Array<ArrayBuffer> =>
   concat(h.keyId, h.nullifier, h.presentationDigest);
 
 export function decodeRecoveryHandle(bytes: Uint8Array): RecoveryHandle {
@@ -206,8 +173,8 @@ export function decodeRecoveryHandle(bytes: Uint8Array): RecoveryHandle {
   return { keyId: r.take(KEY_ID_BYTES), nullifier: r.take(NULLIFIER_BYTES), presentationDigest: r.take(DIGEST_BYTES) };
 }
 
-export async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice()));
+export async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
 }
 
 export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -215,7 +182,7 @@ export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /** ctx_cred = credential_context || I2OSP(L, 1) (Section 5.2.1). */
-export const credentialContextWithWidth = (credentialContext: Uint8Array, L: number): Uint8Array =>
+export const credentialContextWithWidth = (credentialContext: Uint8Array, L: number): Uint8Array<ArrayBuffer> =>
   concat(credentialContext, Uint8Array.of(L));
 
 /** request_context for the stateless request-bound profile (Section 5.2.3.1): `METHOD origin+path`. */
@@ -225,4 +192,5 @@ export function requestContextFor(method: string, url: string): Uint8Array {
 }
 
 /** ctx_spend = SHA-256(credential_challenge), over the raw Challenge octets (Section 5.2.3.1). */
-export const spendContextFromChallenge = (challengeBytes: Uint8Array): Promise<Uint8Array> => sha256(challengeBytes);
+export const spendContextFromChallenge = (challengeBytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> =>
+  sha256(challengeBytes);

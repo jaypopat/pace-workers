@@ -1,17 +1,15 @@
 import * as act from "act-ts";
+import { b64u, formatMole, type ModeratorConfig } from "./mole-http.ts";
 import {
-  b64u,
   bytesEqual,
   credentialContextWithWidth,
   decodeIssuanceRequest,
   decodePresentation,
   encodeChallenge,
-  formatMole,
   requestContextFor,
   sha256,
   spendContextFromChallenge,
-  type ModeratorConfig,
-} from "./mole.ts";
+} from "./mole-wire.ts";
 
 const encoder = new TextEncoder();
 
@@ -56,7 +54,7 @@ async function deriveIdentity(seed: string): Promise<ModeratorIdentity> {
   // EC-ACT key derivation requires a 48-byte seed; SHA-384 produces 48 bytes.
   const digest = await crypto.subtle.digest("SHA-384", encoder.encode(seed));
   const keyPair = await act.deriveKeys(params, new Uint8Array(digest), "pace-demo");
-  const keyId = await sha256(act.encodePublicKey(keyPair.pkM));
+  const keyId = await sha256(new Uint8Array(act.encodePublicKey(keyPair.pkM)));
   return { keyPair, keyId, truncatedKeyId: keyId.at(-1)! };
 }
 
@@ -71,7 +69,7 @@ export function publicConfig(identity: ModeratorIdentity): ModeratorConfig {
   };
 }
 
-export function buildChallenge(method: string, url: string): Uint8Array {
+export function buildChallenge(method: string, url: string): Uint8Array<ArrayBuffer> {
   return encodeChallenge({
     spendAmount: SPEND_COST,
     maxTopUp: MAX_TOP_UP,
@@ -113,7 +111,7 @@ export async function parsePresentation(
 export async function verifyPresentation(
   identity: ModeratorIdentity,
   spend: act.SpendMessage,
-  challengeBytes: Uint8Array,
+  challengeBytes: Uint8Array<ArrayBuffer>,
 ): Promise<SpendVerdict> {
   if (spend.s !== SPEND_COST || spend.a !== MAX_TOP_UP) return { status: "amount-mismatch" };
   const ctxSpend = await spendContextFromChallenge(challengeBytes);

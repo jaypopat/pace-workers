@@ -10,39 +10,31 @@ import {
   type ModeratorIdentity,
   type ParsedPresentation,
 } from "./moderator.ts";
-import { b64u, bytesEqual, decodeRecoveryHandle, formatMole, hex, parseMole, type RecoveryHandle } from "./mole.ts";
+import { b64u, formatMole, hex, parseMole } from "./mole-http.ts";
+import { bytesEqual, decodeRecoveryHandle, type RecoveryHandle } from "./mole-wire.ts";
 import { nullifierSlot } from "./nullifiers.ts";
 
 export { Nullifiers } from "./nullifiers.ts";
 
-const NO_STORE = { "cache-control": "no-store" };
+// entrypoint
+export default {
+  async fetch(req, env, ctx): Promise<Response> {
+    const { pathname } = new URL(req.url);
+    if (pathname === "/config") {
+      const identity = await getModeratorIdentity(env.MOLE_SEED);
+      return Response.json(publicConfig(identity), { headers: { "cache-control": "no-store" } });
+    }
+    if (pathname === "/issue" && req.method === "POST") {
+      return handleIssue(req, env, ctx, await getModeratorIdentity(env.MOLE_SEED));
+    }
+    if (pathname === "/resource") {
+      return handleResource(req, env, ctx, await getModeratorIdentity(env.MOLE_SEED));
+    }
+    return new Response("not found\n", { status: 404 });
+  },
+} satisfies ExportedHandler<Env>;
 
-const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-
-function credentialResponse(
-  body: string | null,
-  credential: Record<string, string>,
-  init?: { status?: number; headers?: Record<string, string> },
-): Response {
-  return new Response(body, {
-    status: init?.status,
-    headers: {
-      "mole-credential": formatMole(credential),
-      ...init?.headers,
-      ...NO_STORE,
-    },
-  });
-}
-
-const unauthorized = (req: Request, body: string): Response =>
-  new Response(body, { status: 401, headers: { "www-authenticate": challengeHeader(req.method, req.url) } });
-
-const malformed = (body: string): Response => new Response(body, { status: 400 });
-
-const timingHeaders = (t0: number, verifyMs: number) => ({
-  "x-moderator-verify-ms": verifyMs.toFixed(1),
-  "x-moderator-total-ms": (performance.now() - t0).toFixed(1),
-});
+/////////////////////////////
 
 async function handleIssue(
   req: Request,
@@ -152,19 +144,36 @@ async function handleResource(
   }
 }
 
-export default {
-  async fetch(req, env, ctx): Promise<Response> {
-    const { pathname } = new URL(req.url);
-    if (pathname === "/config") {
-      const identity = await getModeratorIdentity(env.MOLE_SEED);
-      return Response.json(publicConfig(identity), { headers: NO_STORE });
-    }
-    if (pathname === "/issue" && req.method === "POST") {
-      return handleIssue(req, env, ctx, await getModeratorIdentity(env.MOLE_SEED));
-    }
-    if (pathname === "/resource") {
-      return handleResource(req, env, ctx, await getModeratorIdentity(env.MOLE_SEED));
-    }
-    return new Response("not found\n", { status: 404 });
-  },
-} satisfies ExportedHandler<Env>;
+function credentialResponse(
+  body: string | null,
+  credential: Record<string, string>,
+  init?: { status?: number; headers?: Record<string, string> },
+): Response {
+  return new Response(body, {
+    status: init?.status,
+    headers: {
+      "mole-credential": formatMole(credential),
+      ...init?.headers,
+      ...{ "cache-control": "no-store" },
+    },
+  });
+}
+
+function unauthorized(req: Request, body: string): Response {
+  return new Response(body, { status: 401, headers: { "www-authenticate": challengeHeader(req.method, req.url) } });
+}
+
+function malformed(body: string): Response {
+  return new Response(body, { status: 400 });
+}
+
+function timingHeaders(t0: number, verifyMs: number) {
+  return {
+    "x-moderator-verify-ms": verifyMs.toFixed(1),
+    "x-moderator-total-ms": (performance.now() - t0).toFixed(1),
+  };
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}

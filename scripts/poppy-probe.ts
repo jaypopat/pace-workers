@@ -5,41 +5,31 @@ import {
   parseChallenges,
   PoppyAgent,
   scopesNeeded,
-  type Fetch,
 } from "@descope/poppy-agent";
-import * as act from "act-ts";
+import { b64u, formatMole, parseMole } from "../src/mole-http.ts";
+import { decodeChallenge } from "../src/mole-wire.ts";
+import { createMoleClient, type MoleClient } from "./lib/mole-client.ts";
 import {
-  b64u,
-  credentialContextWithWidth,
-  decodeChallenge,
-  encodeIssuanceRequest,
-  encodePresentation,
-  formatMole,
-  parseMole,
-  sha256,
-  spendContextFromChallenge,
-  type ModeratorConfig,
-} from "../src/mole.ts";
+  asFetch,
+  athMatchesAuthorization,
+  InProcessSite,
+  ISSUER,
+  presentationChars,
+  RESOURCE,
+  SCOPE,
+  sessionClaims,
+  SITE,
+  urlOf,
+  verifyOperatorSignature,
+  type Middleware,
+  type WireRequest,
+} from "./lib/poppy-gateway.ts";
 
-const SITE = "https://site.example";
-const RESOURCE = `${SITE}/resource`;
-const ISSUER = "https://auth.site.example";
 const CLIENT_ID = "https://agent.example/agent.json";
 const REDIRECT_URI = "https://agent.example/callback";
 const SIGNATURE_AGENT = "https://agent.example/.well-known/http-message-signatures-directory";
-const SCOPE = "resource:read";
-const PROXIED_PATHS = new Set(["/config", "/issue", "/resource"]);
 
 const encoder = new TextEncoder();
-
-type FetchFn = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
-type Middleware = (next: FetchFn) => FetchFn;
-
-interface WireRequest {
-  method: string;
-  url: URL;
-  headers: Headers;
-}
 
 interface SpendRecord {
   before: bigint;
@@ -47,125 +37,10 @@ interface SpendRecord {
   status: number;
 }
 
-const urlOf = (input: string | URL | Request): URL => new URL(input instanceof Request ? input.url : String(input));
-const json = (body: unknown, status = 200): Response => Response.json(body, { status });
-const asFetch = (fn: FetchFn): Fetch => Object.assign(fn, { preconnect: fetch.preconnect });
 const passThrough: Middleware = (next) => next;
 
-/**
- * The site and its OAuth issuer, in process. Serves Poppy 1.0 discovery and OAuth metadata, mints Bearer
- * tokens, and proxies the MOLE endpoints to the Moderator. Records every request exactly as the agent sent it.
- */
-class Gateway {
-  readonly wire: WireRequest[] = [];
-  tokenCalls = 0;
-  /** Answer the next Bearer request to /resource with `invalid_token`, as a control for token retention. */
-  rejectNextBearer = false;
-
-  constructor(private readonly moderatorBaseUrl: string) {}
-
-  readonly #routes: Record<string, (req: WireRequest, body: RequestInit["body"]) => Response | Promise<Response>> = {
-    [`${SITE}/.well-known/poppy.json`]: () =>
-      json({
-        protocol_version: "1.0",
-        organization: { name: "PACE demo site", domain: "site.example" },
-        apis: [{ type: "openapi", url: `${SITE}/openapi.json`, description: "Budgeted resource behind a PACE Moderator" }],
-      }),
-    [`${SITE}/openapi.json`]: () => json({ openapi: "3.1.0", servers: [{ url: RESOURCE }], paths: {} }),
-    [`${SITE}/.well-known/oauth-protected-resource`]: () => json({ resource: SITE, authorization_servers: [ISSUER] }),
-    [`${SITE}/.well-known/oauth-protected-resource/resource`]: () =>
-      json({ resource: RESOURCE, authorization_servers: [ISSUER], scopes_supported: [SCOPE] }),
-    [`${ISSUER}/.well-known/oauth-authorization-server`]: () =>
-      json({
-        issuer: ISSUER,
-        authorization_endpoint: `${ISSUER}/authorize`,
-        token_endpoint: `${ISSUER}/token`,
-        revocation_endpoint: `${ISSUER}/revoke`,
-        grant_types_supported: ["authorization_code", "refresh_token"],
-        scopes_supported: [SCOPE],
-        protected_resources: [SITE],
-      }),
-    [`${ISSUER}/token`]: async (_req, body) => {
-      const n = ++this.tokenCalls;
-      const form = new URLSearchParams(await new Response(body).text());
-      return json({
-        access_token: `at_${n}`,
-        token_type: "Bearer",
-        expires_in: 3600,
-        scope: SCOPE,
-        ...(form.get("grant_type") === "authorization_code" ? { refresh_token: "rt_1" } : {}),
-      });
-    },
-    [`${ISSUER}/revoke`]: () => new Response(null, { status: 200 }),
-  };
-
-  readonly fetch: FetchFn = async (input, init) => {
-    const req: WireRequest = { method: (init?.method ?? "GET").toUpperCase(), url: urlOf(input), headers: new Headers(init?.headers) };
-    this.wire.push(req);
-    const route = this.#routes[`${req.url.origin}${req.url.pathname}`];
-    if (route) return route(req, init?.body);
-    if (req.url.origin !== SITE || !PROXIED_PATHS.has(req.url.pathname)) return json({ error: "not_found" }, 404);
-    if (req.url.pathname === "/resource" && this.rejectNextBearer && req.headers.get("authorization")?.startsWith("Bearer ")) {
-      this.rejectNextBearer = false;
-      return new Response(null, { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"' } });
-    }
-    return fetch(`${this.moderatorBaseUrl}${req.url.pathname}${req.url.search}`, {
-      method: req.method,
-      headers: req.headers,
-      body: init?.body,
-    });
-  };
-
-  /** Requests to `path` on the site sent after `mark`, a length of {@link wire}. */
-  sent(mark: number, path: string): WireRequest[] {
-    return this.wire.slice(mark).filter((req) => req.url.origin === SITE && req.url.pathname === path);
-  }
-}
-
-/** The MOLE client: issuance and spend straight against the Moderator, never through a Poppy Session. */
-async function createWallet(send: FetchFn) {
-  const config = (await (await send(`${SITE}/config`)).json()) as ModeratorConfig;
-  const params = act.createParams(config.L);
-  const pkM = act.decodePublicKey(b64u.decode(config.pk));
-  const keyId = b64u.decode(config.keyId);
-  const credentialContext = encoder.encode(config.credentialContext);
-  const ctxCred = credentialContextWithWidth(credentialContext, config.L);
-
-  return {
-    async issue(): Promise<act.Credential> {
-      const { state, request } = await act.issueRequest(params);
-      const issuance = encodeIssuanceRequest({
-        truncatedKeyId: keyId.at(-1)!,
-        credentialContext,
-        request: act.encodeIssueRequest(request),
-      });
-      const res = await send(`${SITE}/issue`, {
-        method: "POST",
-        headers: { authorization: formatMole({ "redeem-0001": "", "credential-request-0001": b64u.encode(issuance) }) },
-      });
-      const encoded = parseMole(res.headers.get("mole-credential"))?.get("response-0001");
-      if (!encoded) throw new Error(`issuance failed with ${res.status}: ${await res.text()}`);
-      return act.finalizeIssue(params, pkM, ctxCred, state, act.decodeIssueResponse(params, b64u.decode(encoded)));
-    },
-
-    async spend(credential: act.Credential, challengeBytes: Uint8Array) {
-      const { spendAmount, maxTopUp } = decodeChallenge(challengeBytes);
-      const ctxSpend = await spendContextFromChallenge(challengeBytes);
-      const { state, proof } = await act.proveSpend(params, credential, ctxCred, spendAmount, maxTopUp, ctxSpend);
-      return {
-        presentation: b64u.encode(encodePresentation({ keyId, spend: act.encodeSpend(proof) })),
-        finalize: (update: string) =>
-          act.finalizeRefund(params, pkM, ctxCred, state, act.decodeRefund(params, b64u.decode(update))),
-      };
-    },
-  };
-}
-
-type MoleWallet = Awaited<ReturnType<typeof createWallet>>;
-
-/** Answers a `Mole challenge-0001` by issuing, proving the spend, and retrying with the presentation. */
 const withMoleSpend =
-  (wallet: MoleWallet, spends: SpendRecord[]): Middleware =>
+  (wallet: MoleClient, spends: SpendRecord[]): Middleware =>
   (next) =>
   async (input, init) => {
     const first = await next(input, init);
@@ -173,16 +48,16 @@ const withMoleSpend =
     if (challenge === undefined) return first;
     await first.body?.cancel();
     const credential = await wallet.issue();
-    const { presentation, finalize } = await wallet.spend(credential, b64u.decode(challenge));
+    const { state, presentation } = await wallet.prove(credential, b64u.decode(challenge));
     const headers = new Headers(init?.headers);
     headers.set("authorization", formatMole({ "presentation-0001": presentation }));
     const retry = await next(input, { ...init, headers });
     const update = parseMole(retry.headers.get("mole-credential"))?.get("update-0001");
-    spends.push({ before: credential.c, after: update ? (await finalize(update)).c : undefined, status: retry.status });
+    const after = update ? (await wallet.finalizeRefund(state, update)).c : undefined;
+    spends.push({ before: credential.c, after, status: retry.status });
     return retry;
   };
 
-/** Sends a fixed MOLE presentation, such as a malformed one. */
 const withPresentation =
   (presentation: string): Middleware =>
   (next) =>
@@ -191,46 +66,6 @@ const withPresentation =
     headers.set("authorization", formatMole({ "presentation-0001": presentation }));
     return next(input, { ...init, headers });
   };
-
-function sessionClaims(req: WireRequest): Record<string, unknown> {
-  const payload = req.headers.get("poppy-session")?.split(".")[1];
-  return payload === undefined ? {} : JSON.parse(new TextDecoder().decode(b64u.decode(payload)));
-}
-
-/** Whether the Session JWT's `ath` is the hash of the Bearer token the request carries (RFC 9449 section 4.2). */
-async function athMatchesAuthorization(req: WireRequest): Promise<boolean> {
-  const token = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
-  const ath = sessionClaims(req)["ath"];
-  return token !== undefined && ath === b64u.encode(await sha256(encoder.encode(token)));
-}
-
-/**
- * Verifies the `sig1` Web Bot Auth signature on a request, rebuilding the RFC 9421 signature base the way
- * `signOperator` in deps/poppy-agent/src/operator.ts builds it.
- */
-async function verifyOperatorSignature(req: WireRequest, publicKey: CryptoKey): Promise<{ covered: string[]; valid: boolean }> {
-  const params = /^sig1=(\(.*)$/.exec(req.headers.get("signature-input") ?? "")?.[1];
-  const signature = /^sig1=:([A-Za-z0-9+/=]+):$/.exec(req.headers.get("signature") ?? "")?.[1];
-  if (params === undefined || signature === undefined) return { covered: [], valid: false };
-  const covered = [...(/^\(([^)]*)\)/.exec(params)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
-  const values = covered.map((name) => (name === "@authority" ? req.url.host : req.headers.get(name)?.trim()));
-  if (values.some((value) => value === undefined)) return { covered, valid: false };
-  const base = [...covered.map((name, i) => `"${name}": ${values[i]}`), `"@signature-params": ${params}`].join("\n");
-  const valid = await crypto.subtle.verify("Ed25519", publicKey, Uint8Array.fromBase64(signature), encoder.encode(base));
-  return { covered, valid };
-}
-
-/** Base64url characters of an L-bit presentation, measured with a local key and credential. */
-async function presentationChars(L: number): Promise<number> {
-  const params = act.createParams(L);
-  const keys = await act.deriveKeys(params, new Uint8Array(48), "poppy-probe");
-  const ctxCred = credentialContextWithWidth(encoder.encode("poppy-probe"), L);
-  const { state, request } = await act.issueRequest(params);
-  const response = await act.issueResponse(params, keys.skM, ctxCred, 10n, request);
-  const credential = await act.finalizeIssue(params, keys.pkM, ctxCred, state, response);
-  const { proof } = await act.proveSpend(params, credential, ctxCred, 1n, 0n, new Uint8Array(32));
-  return b64u.encode(encodePresentation({ keyId: new Uint8Array(32), spend: act.encodeSpend(proof) })).length;
-}
 
 let failures = 0;
 function check(label: string, ok: boolean, detail = ""): void {
@@ -246,14 +81,13 @@ const nth = (requests: WireRequest[], index: number, what: string): WireRequest 
 
 async function main() {
   const moderatorBaseUrl = process.argv[2] ?? "http://localhost:5173";
-  const gateway = new Gateway(moderatorBaseUrl);
-  const wallet = await createWallet(gateway.fetch);
+  const gateway = new InProcessSite(moderatorBaseUrl);
+  const wallet = await createMoleClient(SITE, gateway.fetch);
   const spends: SpendRecord[] = [];
 
   const operatorKeys = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;
   const signingKeys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
 
-  // Only requests to the resource pass through the middleware: discovery, metadata and tokens go straight out.
   let middleware = passThrough;
   const agent = new PoppyAgent({
     clientId: CLIENT_ID,

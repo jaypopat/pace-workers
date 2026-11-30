@@ -14,9 +14,9 @@ import {
   encodeVarInt,
   requestContextFor,
   type Challenge,
-} from "./mole.ts";
+} from "../src/mole-wire.ts";
 
-const bytes = (hexText: string): Uint8Array => Uint8Array.fromHex(hexText.replaceAll(" ", ""));
+const bytes = (hexText: string) => Uint8Array.fromHex(hexText.replaceAll(" ", ""));
 const text = (value: string): Uint8Array => new TextEncoder().encode(value);
 const filled = (length: number, byte: number): Uint8Array => new Uint8Array(length).fill(byte);
 

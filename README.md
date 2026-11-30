@@ -71,7 +71,7 @@ What the numbers say:
 
 ## Poppy + MOLE friction log
 
-`scripts/poppy-probe.ts` runs the real `@descope/poppy-agent` SDK (Poppy 1.0, submodule `deps/poppy-agent` at `a261110`) against a local `cf dev` Moderator. An in-process gateway serves `https://site.example` and its issuer `https://auth.site.example`. It serves Poppy 1.0 discovery, an OpenAPI description that lists `https://site.example/resource`, OAuth metadata and a token endpoint. It proxies `/config`, `/issue` and `/resource` to the Moderator. It records each request as the agent sent it, and the probe verifies Web Bot Auth signatures by rebuilding the RFC 9421 signature base. All 25 checks pass (2026-11-30).
+`scripts/poppy-probe.ts` runs the real `@descope/poppy-agent` SDK (Poppy 1.0, submodule `deps/poppy-agent` at `a261110`) against a local `cf dev` Moderator. An in-process gateway serves `https://site.example` and its issuer `https://auth.site.example`. It serves Poppy 1.0 discovery, an OpenAPI description that lists `https://site.example/resource`, OAuth metadata and a token endpoint. It proxies `/config`, `/issue` and `/resource` to the Moderator. It records each request as the agent sent it, and the probe verifies Web Bot Auth signatures by rebuilding the RFC 9421 signature base. All 24 checks pass (2026-11-30).
 
 Behind the gateway, the Moderator binds `request_context` to the URL it receives, `GET http://localhost:5173/resource`, not the URL the agent requested. The spend verifies because the wrapper proves against the Challenge it was served.
 
@@ -109,7 +109,7 @@ Poppy and Web Bot Auth take 1681 of those bytes and MOLE takes 1998. At `L = 32`
 git submodule update --init
 bun install
 cp .dev.vars.example .dev.vars   # set MOLE_SEED to a long random string
-bun test                         # wire codec unit tests (src/*.test.ts)
+bun test                         # wire codec unit tests (test/*.test.ts)
 bun run dev                      # cf dev, on http://localhost:5173
 bun run client http://localhost:5173 40
 bun run poppy http://localhost:5173    # Poppy + MOLE probe (scripts/poppy-probe.ts)
@@ -117,7 +117,7 @@ bun run poppy http://localhost:5173    # Poppy + MOLE probe (scripts/poppy-probe
 
 Deploy with `bun run deploy`. To set or rotate the seed, pass it with the deploy: `printf 'MOLE_SEED=%s\n' "$(openssl rand -hex 32)" > .secrets.env && bun run deploy --secrets-file .secrets.env`. Rotating the seed invalidates every issued credential.
 
-Tooling: Bun installs packages and runs the scripts. `cf` (configured by `cloudflare.config.ts`, bundled by Vite) runs dev, build and deploy under Node, because `cf` can't load its config on Bun. `bun run typecheck` regenerates `.cloudflare/types` and checks the Worker and `scripts/` separately, since they target different runtimes. The unit tests are checked with `scripts/`, because they run on Bun. The Worker reaches its Durable Object through `ctx.exports.Nullifiers`, so the class needs no binding.
+Tooling: Bun installs packages and runs the scripts. `cf` (configured by `cloudflare.config.ts`, bundled by Vite) runs dev, build and deploy under Node, because `cf` can't load its config on Bun. `bun run typecheck` regenerates `.cloudflare/types` and runs `tsc -p . && tsc -p test && tsc -p scripts`, checking the Worker apart from `test/` and `scripts/`, which run on Bun. Each directory's `tsconfig.json` owns its files, so editor language servers pick the right runtime types. The Worker reaches its Durable Object through `ctx.exports.Nullifiers`, so the class needs no binding.
 
 `act-ts` and `sigma-proofs` come from the [thibmeu/act-ts](https://github.com/thibmeu/act-ts) submodule at `deps/act-ts` (neither package is published to npm). `@descope/poppy-agent` comes from the [descope/poppy-agent](https://github.com/descope/poppy-agent) submodule at `deps/poppy-agent`, since npm returns 404 for it. `bun install` builds both submodules into their gitignored `dist/` directories via `postinstall` and symlinks them with `link:`. EC-ACT key derivation needs a 48-byte seed, so the Worker uses SHA-384 of `MOLE_SEED`.
 

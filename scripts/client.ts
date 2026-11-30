@@ -1,20 +1,6 @@
-import * as act from "act-ts";
-import {
-  b64u,
-  bytesEqual,
-  credentialContextWithWidth,
-  decodeChallenge,
-  encodeChallenge,
-  encodeIssuanceRequest,
-  encodePresentation,
-  encodeRecoveryHandle,
-  formatMole,
-  parseMole,
-  requestContextFor,
-  sha256,
-  spendContextFromChallenge,
-  type ModeratorConfig,
-} from "../src/mole.ts";
+import type * as act from "act-ts";
+import { b64u, formatMole, parseMole } from "../src/mole-http.ts";
+import { createMoleClient } from "./lib/mole-client.ts";
 
 interface SpendStats {
   proveMs: number;
@@ -33,8 +19,6 @@ interface SpendResult {
   recoveryHandle: Uint8Array;
 }
 
-const NULLIFIER_BYTES = 32;
-
 const elapsed = (start: number): number => performance.now() - start;
 const moleHeader = (params: Record<string, string>) => ({ authorization: formatMole(params) });
 const credentialParam = (res: Response, name: string): string | undefined =>
@@ -46,84 +30,24 @@ function median(values: number[]): number {
 }
 
 async function createModeratorClient(baseUrl: string) {
-  const res = await fetch(`${baseUrl}/config`);
-  if (!res.ok) throw new Error(`GET /config failed with ${res.status}`);
-  const config = (await res.json()) as ModeratorConfig;
-
-  const params = act.createParams(config.L);
-  const pkM = act.decodePublicKey(b64u.decode(config.pk));
-  const keyId = b64u.decode(config.keyId);
-  const credentialContext = new TextEncoder().encode(config.credentialContext);
-  const ctxCred = credentialContextWithWidth(credentialContext, config.L);
+  const mole = await createMoleClient(baseUrl);
   const resourceUrl = `${baseUrl}/resource`;
 
-  /** Whether a served Challenge asks for the configured amounts and context, bound to GET `url`. */
-  function challengeMatchesConfig(challengeBytes: Uint8Array, url: string): boolean {
-    try {
-      const challenge = decodeChallenge(challengeBytes);
-      return (
-        challenge.spendAmount === BigInt(config.cost) &&
-        challenge.maxTopUp === BigInt(config.maxTopUp) &&
-        bytesEqual(challenge.credentialContext, credentialContext) &&
-        bytesEqual(challenge.requestContext, requestContextFor("GET", url))
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  async function baseline(): Promise<{ status: number; challenge: Uint8Array | undefined }> {
+  async function baseline(): Promise<{ status: number; challenge: Uint8Array<ArrayBuffer> | undefined }> {
     const r = await fetch(resourceUrl);
     const encoded = parseMole(r.headers.get("www-authenticate"))?.get("challenge-0001");
     return { status: r.status, challenge: encoded === undefined ? undefined : b64u.decode(encoded) };
   }
 
-  /** The same Challenge with its request_context bound to GET `url` instead. */
-  const rebindChallenge = (challengeBytes: Uint8Array, url: string): Uint8Array =>
-    encodeChallenge({ ...decodeChallenge(challengeBytes), requestContext: requestContextFor("GET", url) });
-
-  async function issue(): Promise<act.Credential> {
-    const { state, request } = await act.issueRequest(params);
-    const issuanceRequest = encodeIssuanceRequest({
-      truncatedKeyId: keyId.at(-1)!,
-      credentialContext,
-      request: act.encodeIssueRequest(request),
-    });
-    const r = await fetch(`${baseUrl}/issue`, {
-      method: "POST",
-      headers: moleHeader({ "redeem-0001": "", "credential-request-0001": b64u.encode(issuanceRequest) }),
-    });
-    const encoded = credentialParam(r, "response-0001");
-    if (!encoded) throw new Error(`issuance failed with ${r.status}: ${await r.text()}`);
-    return act.finalizeIssue(params, pkM, ctxCred, state, act.decodeIssueResponse(params, b64u.decode(encoded)));
-  }
-
-  const proveSpend = async (credential: act.Credential, challengeBytes: Uint8Array) => {
-    const { spendAmount, maxTopUp } = decodeChallenge(challengeBytes);
-    const ctxSpend = await spendContextFromChallenge(challengeBytes);
-    return act.proveSpend(params, credential, ctxCred, spendAmount, maxTopUp, ctxSpend);
-  };
-
   async function spend(
     credential: act.Credential,
-    challengeBytes: Uint8Array,
+    challengeBytes: Uint8Array<ArrayBuffer>,
     opts: { query?: string; stats?: SpendStats[] } = {},
   ): Promise<SpendResult> {
     const { query = "", stats } = opts;
+    const { state, presentation, recoveryHandle, proveMs } = await mole.prove(credential, challengeBytes);
 
     let t0 = performance.now();
-    const { state, proof } = await proveSpend(credential, challengeBytes);
-    const proveMs = elapsed(t0);
-    const spendBytes = act.encodeSpend(proof);
-    const presentationBytes = encodePresentation({ keyId, spend: spendBytes });
-    const presentation = b64u.encode(presentationBytes);
-    const recoveryHandle = encodeRecoveryHandle({
-      keyId,
-      nullifier: spendBytes.subarray(0, NULLIFIER_BYTES),
-      presentationDigest: await sha256(presentationBytes),
-    });
-
-    t0 = performance.now();
     const r = await fetch(`${resourceUrl}${query}`, {
       headers: moleHeader({ "presentation-0001": presentation }),
     });
@@ -142,7 +66,7 @@ async function createModeratorClient(baseUrl: string) {
     let next: act.Credential | null = null;
     if (update) {
       t0 = performance.now();
-      next = await act.finalizeRefund(params, pkM, ctxCred, state, act.decodeRefund(params, b64u.decode(update)));
+      next = await mole.finalizeRefund(state, update);
       sample.finalizeMs = elapsed(t0);
     }
 
@@ -150,10 +74,9 @@ async function createModeratorClient(baseUrl: string) {
   }
 
   return {
+    ...mole,
     resourceUrl,
     baseline,
-    challengeMatchesConfig,
-    rebindChallenge,
     replay: (presentation: string) =>
       fetch(resourceUrl, { headers: moleHeader({ "presentation-0001": presentation }) }),
     recover: (recoveryHandle: Uint8Array) =>
@@ -161,12 +84,6 @@ async function createModeratorClient(baseUrl: string) {
         method: "POST",
         headers: moleHeader({ "recovery-0001": b64u.encode(recoveryHandle) }),
       }),
-    canProveSpend: (credential: act.Credential, challengeBytes: Uint8Array): Promise<boolean> =>
-      proveSpend(credential, challengeBytes).then(
-        () => true,
-        () => false,
-      ),
-    issue,
     spend,
   };
 }
@@ -198,7 +115,7 @@ async function main() {
     "public baseline served with a challenge matching /config",
     baseline.status === 200 &&
       baseline.challenge !== undefined &&
-      client.challengeMatchesConfig(baseline.challenge, client.resourceUrl),
+      client.challengeMatchesConfig(baseline.challenge, "GET", client.resourceUrl),
     `status ${baseline.status}`,
   );
   if (!baseline.challenge) throw new Error("expected challenge-0001 on the baseline");
@@ -236,7 +153,7 @@ async function main() {
     `status ${tampered.status}`,
   );
 
-  const elsewhere = client.rebindChallenge(challenge, `${baseUrl}/elsewhere`);
+  const elsewhere = client.rebindChallenge(challenge, "GET", `${baseUrl}/elsewhere`);
   const wrongBinding = await client.spend(credA, elsewhere);
   check("proof bound to another request is rejected (401)", wrongBinding.status === 401 && !wrongBinding.update, `status ${wrongBinding.status}`);
   credA = await client.issue();

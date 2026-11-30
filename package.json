@@ -9,7 +9,7 @@
     "build": "cf build",
     "deploy": "cf deploy",
     "types": "cf workers types",
-    "typecheck": "cf workers types && tsc -p . && tsc -p scripts",
+    "typecheck": "cf workers types && tsc -p . && tsc -p test && tsc -p scripts",
     "client": "bun scripts/client.ts",
     "poppy": "bun scripts/poppy-probe.ts"
   },
