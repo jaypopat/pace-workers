@@ -1,41 +1,58 @@
 # pace-workers
 
-Websites are starting to let people's AI agents in. The hard part is limiting an agent's traffic without tracking the person behind it.
+**Rate-limit AI agents without knowing who is behind them.**
 
-Two IETF drafts propose an answer. [PACE](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/), from Cloudflare Research, and [MOLE](https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/) give each agent a budget of anonymous credits. A site can stop an agent that misbehaves, but it can't tell who the agent belongs to, or link two of its requests together.
+A working implementation of anonymous credits for AI agents, from the IETF [PACE](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/) and [MOLE](https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/) drafts, running on Cloudflare Workers.
 
-This repo runs that protocol on Cloudflare Workers, so you can try it and see what it costs.
+**Live demo: [pace-moderator.incident-agent.workers.dev](https://pace-moderator.incident-agent.workers.dev)**. Your browser makes real zero-knowledge proofs against the live Worker.
 
-**Try it at [pace-moderator.incident-agent.workers.dev](https://pace-moderator.incident-agent.workers.dev).** Your browser gets 10 credits and spends them against the live Worker. Each spend sends a real zero-knowledge proof.
+![The demo page comparing an API key with anonymous credits](docs/demo.png)
+
+## The idea
+
+Websites are starting to let people's AI agents in, and they need to limit how much each agent does. The usual tool is an API key, but a key identifies the agent on every request.
+
+|  | API key | Anonymous credits |
+| --- | --- | --- |
+| Each request carries | The same ID | A fresh proof |
+| The site can link requests | Yes, into a profile | No |
+| The site can limit usage | Yes | Yes, one credit per request |
+| The site can cut off abuse | Yes | Yes, without learning who it was |
 
 ## How it works
 
-The Worker plays the **Moderator**, the service that hands out credits and checks spends.
+The Worker plays the **Moderator**, the service that hands out credits and checks them.
 
-1. Your client asks the Moderator for 10 credits. The Moderator signs them blind, so it can't recognize them later.
-2. Each request spends 1 credit. The client proves it still has credit, without showing how much or which credential it holds.
-3. For every spend, the Moderator stores a random-looking value called a nullifier. A repeated spend shows up as a duplicate, but two different spends look unrelated.
-4. If a request is abusive, the Moderator refuses the refund. That credential can't spend again, and nobody learns whose it was.
+1. **Get credits.** The agent asks for 10 credits. The Moderator signs them without seeing them, so it can't recognize them later.
+2. **Spend one per request.** The agent proves it still has credit. The proof doesn't show which credential it is or how much is left.
+3. **Block reuse.** The Moderator stores a one-time value, called a nullifier, for each spend. The same proof sent twice gets refused.
+4. **Cut off abuse.** For an abusive request, the Moderator refuses the refund, and that credential can't spend again.
 
-The nullifiers live in a Durable Object backed by SQLite.
+Nullifiers live in a Durable Object backed by SQLite.
 
 ## Findings
 
-- **A spend costs about 18 ms of CPU** (median, 26 ms at p95). That is over the Workers Free plan's 10 ms limit. Most of the time goes into checking the proof, which takes about 240 WebCrypto calls.
-- **One Durable Object beats many at low traffic.** With 256 shards, most spends hit a cold object, and the median Worker time went from 41 ms to 258 ms.
-- **Checking for replays first costs a round trip.** Looking up the nullifier before checking the proof makes a replayed request cost 1 ms of CPU instead of 25 ms. It also adds 21 ms to every normal spend.
-- **Timers inside a Worker don't measure crypto.** `performance.now()` reads 0 ms across the proof check. Workers Observability gives the real CPU time.
-- **Agent identity and credits collide.** A signed-in [Poppy](https://github.com/descope/poppy-agent) agent and MOLE both need the `Authorization` header. The credit overwrites the agent's login token, which breaks its signature. Poppy also sends the same per-site user ID on every request, which links spends that MOLE keeps apart. Chris Wood raised the header clash in [MOLE #186](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/186). `scripts/poppy-probe.ts` shows it with the real Poppy SDK.
+| What | Result |
+| --- | --- |
+| CPU per spend on Workers | 18 ms median, 26 ms at p95. The Free plan allows 10 ms. |
+| Where that CPU goes | About 240 WebCrypto calls per spend, mostly checking the proof |
+| One Durable Object vs 256 | 41 ms vs 258 ms median Worker time at low traffic |
+| Checking for replays first | A replay costs 1 ms instead of 25 ms, but every normal spend gets 21 ms slower |
+| `performance.now()` during crypto | Reads 0 ms inside a Worker. Use Workers Observability instead. |
+| With a [Poppy](https://github.com/descope/poppy-agent) agent | Both need the `Authorization` header, and the credit overwrites the login token. Headers reach 3.7 KB per request. |
 
-[docs/findings.md](docs/findings.md) has the full numbers, how they were measured, and the endpoint reference.
+Poppy also sends the same per-site user ID on every request, which links spends that MOLE keeps apart. Chris Wood raised the header clash in [MOLE #186](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/186). `scripts/poppy-probe.ts` reproduces it with the real Poppy SDK.
 
-## What isn't real yet
+Full numbers, method, and the endpoint reference: [docs/findings.md](docs/findings.md).
 
-- **Anyone can get new credits.** The drafts give that job to an Anchor, a party that decides who gets credits and how many. There is no Anchor here, so the limit only holds within one credential.
-- **The demo decides when you misbehave.** The **Misbehave** button adds `?abuse=1` itself. A real site would make that call.
-- **A proof covers the method and path only.** It doesn't cover the query string or the body.
-- **Nothing expires.** Spend records are kept forever, and there is one signing key with no rotation.
-- **Getting credits from two Moderators could be linked,** because every Moderator uses the same context to hand them out ([MOLE #182](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/182)).
+## Not real yet
+
+- **Anyone can get credits.** The drafts give that job to an Anchor, which decides who gets credits and how many. There's no Anchor here.
+- **The demo flags its own abuse** with `?abuse=1`. A real site would make that call.
+- **A proof covers the method and path,** not the query string or the body.
+- **Nothing expires.** Spend records stay forever, and there's one signing key with no rotation.
+- **Getting credits could be linked across Moderators** ([MOLE #182](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/182)).
+- **IP addresses and cookies** can still link requests. MOLE only removes the link inside the protocol.
 - **The crypto library is experimental** and unaudited.
 
 ## Run it
@@ -45,8 +62,8 @@ You need [Bun](https://bun.sh) and Node.js 22.18 or later.
 ```sh
 git submodule update --init
 bun install
-cp .dev.vars.example .dev.vars   # then set MOLE_SEED to a long random string
-bun run dev                      # http://localhost:5173, demo page at /
+cp .dev.vars.example .dev.vars   # set MOLE_SEED to a long random string
+bun run dev                      # http://localhost:5173
 ```
 
 With the dev server running:
@@ -57,31 +74,32 @@ bun run client http://localhost:5173 40   # end-to-end checks and timings
 bun run poppy http://localhost:5173       # Poppy and MOLE together
 ```
 
-To deploy and set the seed:
+Deploy with a new seed:
 
 ```sh
 printf 'MOLE_SEED=%s\n' "$(openssl rand -hex 32)" > .secrets.env
 bun run deploy --secrets-file .secrets.env
 ```
 
-A new seed invalidates every credential issued with the old one.
+Changing the seed invalidates every credential issued with the old one.
 
 ## What's in the repo
 
 | Path | What it is |
 | --- | --- |
-| `src/` | The Worker: routes, credit logic, wire format, and the nullifier store |
+| `src/` | The Worker: routes, credit logic, wire format, nullifier store |
 | `index.html`, `web/` | The demo page, served by the same Worker |
 | `scripts/` | A command-line client and the Poppy probe |
-| `deps/act-ts` | [act-ts](https://github.com/thibmeu/act-ts), the credit crypto, as a git submodule |
-| `deps/poppy-agent` | The [Poppy SDK](https://github.com/descope/poppy-agent), as a git submodule because it isn't on npm |
+| `docs/findings.md` | Measurements and the endpoint reference |
+| `deps/act-ts` | [act-ts](https://github.com/thibmeu/act-ts), the credit cryptography (git submodule) |
+| `deps/poppy-agent` | The [Poppy SDK](https://github.com/descope/poppy-agent) (git submodule, not on npm) |
 
 Bun installs packages and runs the scripts. The `cf` CLI runs dev, build, and deploy under Node, using `cloudflare.config.ts`.
 
 ## Read more
 
-- [PACE](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/), capacity management for agents
-- [MOLE HTTP transport](https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/) and [EC-ACT](https://datatracker.ietf.org/doc/draft-schlesinger-mole-ec-act/), the credit tokens
-- [PACE #9](https://github.com/thibmeu/draft-capacity-management/issues/9), combining capacity and permission
-- [MOLE #186](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/186), a separate header instead of `Authorization`
-- [MOLE #188](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/188), splitting moderation from redemption
+- [PACE](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/): capacity management for agents
+- [MOLE HTTP transport](https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/) and [EC-ACT](https://datatracker.ietf.org/doc/draft-schlesinger-mole-ec-act/): the credit tokens
+- [PACE #9](https://github.com/thibmeu/draft-capacity-management/issues/9): combining capacity and permission
+- [MOLE #186](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/186): a separate header instead of `Authorization`
+- [MOLE #188](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/188): splitting moderation from redemption
