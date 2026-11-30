@@ -6,6 +6,7 @@ export default defineConfig({
     name: "pace-moderator",
     compatibilityDate: "2026-11-29",
     entrypoint,
+    domains: ["pace.jaypopat.me"],
     observability: { enabled: true },
     assets: { notFoundHandling: "none" },
     env: {

@@ -6,10 +6,6 @@
     --line: #c9ced3;
     --accent: #3a4bff;
     --bad: #d2452e;
-    --a0: #3a4bff;
-    --a1: #c2389b;
-    --a2: #12946a;
-    --a3: #b97c00;
     --mono: "Geist Mono", ui-monospace, monospace;
     --sans: "Geist", system-ui, sans-serif;
 }
@@ -23,10 +19,6 @@
         --line: #262a2f;
         --accent: #8c97ff;
         --bad: #ff7a5c;
-        --a0: #8c97ff;
-        --a1: #f07ccf;
-        --a2: #4cd39b;
-        --a3: #f2b84b;
     }
 }
 
@@ -47,92 +39,9 @@ canvas {
     display: block;
 }
 
-button {
-    font: inherit;
-    color: inherit;
-}
-
-.wrap {
-    max-width: 1120px;
-    margin: 0 auto;
-    padding: 0 24px;
-}
-
-.mono {
-    font-family: var(--mono);
-}
-
-.top {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    padding: 22px 0;
-    font: 500 13px var(--sans);
-}
-
-.top span:last-child {
-    color: var(--mute);
-    font-weight: 400;
-}
-
-h1 {
-    font: 600 clamp(36px, 6vw, 72px)/1 var(--sans);
-    letter-spacing: -0.045em;
-    text-wrap: balance;
-}
-
-.sub {
-    margin-top: 18px;
-    max-width: 58ch;
-    color: var(--mute);
-    font-size: 17px;
-}
-
-.seg {
-    display: inline-flex;
-    border: 1px solid var(--ink);
-}
-
-.seg button {
-    border: 0;
-    background: transparent;
-    padding: 8px 14px;
-    font: 600 12px var(--mono);
-    cursor: pointer;
-}
-
-.seg button[aria-pressed="true"] {
-    background: var(--ink);
-    color: var(--paper);
-}
-
-.btn {
-    font: 600 12px var(--mono);
-    border: 1px solid var(--ink);
-    background: transparent;
-    padding: 8px 12px;
-    cursor: pointer;
-}
-
-.btn:hover:not(:disabled) {
-    background: var(--ink);
-    color: var(--paper);
-}
-
-.btn:disabled {
-    opacity: .3;
-    cursor: default;
-}
-
 :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
-}
-
-@media (max-width: 720px) {
-    .wrap {
-        padding: 0 16px;
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {
