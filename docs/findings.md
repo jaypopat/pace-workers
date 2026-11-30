@@ -2,28 +2,27 @@
 
 This page has the measurements behind the [README](../README.md), how they were taken, and the endpoint reference.
 
-All deployed numbers come from Workers Paid, measured on 2026-11-30 against `https://pace-moderator.incident-agent.workers.dev`. The wire formats follow EC-ACT in draft-jms-mole-protocols-01 (Section 5.2) and draft-jms-mole-http-transport-01 (Sections 3 to 6). Credits use `L = 8`, so a credential holds up to 255 credits.
+All deployed numbers come from Workers Paid, measured on 2026-11-30 against `pace-moderator` (`https://pace.jaypopat.me`). The wire formats follow EC-ACT in draft-jms-mole-protocols-01 (Section 5.2) and draft-jms-mole-http-transport-01 (Sections 3 to 6). Credits use `L = 8`, so a credential holds up to 255 credits.
 
 p50 is the median. p95 is the value that 95% of requests stay under.
 
 ## Key results
 
-- A spend costs 18 ms of CPU at p50 and 26 ms at p95. The Workers Free plan allows 10 ms.
-- About 90% of that CPU goes into `verifySpend`, which makes 226 WebCrypto calls.
-- One Durable Object is faster than 256 at low traffic. Sharding moved the p50 Worker time from 41 ms to 258 ms.
-- Looking up the nullifier before verifying makes a replay cost 1 ms of CPU, and adds 21 ms to every fresh spend.
-- `performance.now()` doesn't advance during crypto inside a deployed Worker. Workers Observability is the only reliable CPU measure.
-- A real Poppy agent and MOLE collide on the `Authorization` header. A spend with both carries 3679 header bytes.
+- A spend costs 18 ms of CPU at p50 and 26 ms at p95 (n = 112). The Workers Free plan allows 10 ms.
+- About 90% of that CPU goes into `verifySpend`, which makes 226 WebCrypto calls at `L = 8` (706 calls at `L = 32`).
+- Looking up the nullifier before verifying (§5.2.3.2) cuts replay 409 CPU from 25 ms to 1 ms (p50/p95 1 ms, n = 36), but adds a second Durable Object RPC (+21 ms p50 wall time on every fresh spend).
+- Over-sharding at low traffic incurs Durable Object cold starts on almost every spend (258 ms p50 wall time with 256 shards vs 41 ms with one object).
+- A real Poppy 1.0 agent and MOLE collide on `Authorization` and `WWW-Authenticate` (`scopesNeeded()`), and a spend carrying both sends 3679 header bytes at `L = 8` (7807 bytes at `L = 32`).
 
 ## Cost of a spend on Workers
 
-The main deploy (version `df59d0b4`) uses one Durable Object and makes two calls to it per spend: one lookup and one write. All 10 checks in `scripts/client.ts` and all 24 checks in `scripts/poppy-probe.ts` pass against it.
+The deployed Moderator (`df59d0b4`, redeployed with custom domain `pace.jaypopat.me` as `b8445b49`) uses one Durable Object and makes two calls to it per spend: one lookup and one write. All 10 checks in `scripts/client.ts` and all 24 checks in `scripts/poppy-probe.ts` pass against `https://pace.jaypopat.me`.
 
 | Request | Sample size | CPU | Wall time | Source |
 | --- | --- | --- | --- | --- |
-| Spend on `/resource` | 112 | p50 18 ms, p95 26 ms, max 30 ms | p50 62 ms, p95 85 ms | Workers Observability |
-| Replay of a spend, answered 409 | 1 | 1 ms | 28 ms | Workers Observability |
-| Credential issue on `/issue` | 12 | p50 3 ms, p95 41 ms | | Workers Observability |
+| Spend on `/resource` | 112 | p50 18 ms, p95 26 ms, max 30 ms | p50 62 ms, p95 85 ms | Workers Observability (`df59d0b4`) |
+| Replay of a spend, answered 409 | 36 | p50 1 ms, p95 1 ms, max 1 ms (17 at 0 ms) | p50 29 ms, p95 31 ms | Workers Observability (`b8445b49`) |
+| Credential issue on `/issue` | 12 | p50 3 ms, p95 41 ms | | Workers Observability (`df59d0b4`) |
 | Spend, measured from the client | 109 | | median 101 ms round trip | `scripts/client.ts` |
 
 A spend's presentation is 1956 base64url characters, or 1467 bytes.
@@ -34,7 +33,7 @@ An earlier deploy on the same account made one Durable Object call per spend. It
 | --- | --- | --- | --- |
 | 1 Durable Object | 102 | p50 18 ms, p95 33 ms | p50 41 ms, p95 70 ms |
 | 256 Durable Objects | 153 | p50 25 ms, p95 48 ms | p50 258 ms, p95 381 ms |
-| SQLite work inside the Durable Object | 11 | p50 1 ms, p95 2 ms | |
+| SQLite work inside the Durable Object (rough spot check) | 11 | p50 1 ms, p95 2 ms | |
 
 ## Where the CPU goes
 
@@ -74,7 +73,7 @@ To fit under the Free plan's 10 ms, a spend needs far fewer calls from JavaScrip
 
 Each spend writes one row, keyed by `key_id:nullifier`. The row holds a SHA-256 digest of the presentation and the refund that was sent back. Only writes to the same nullifier need to be atomic, so the store can split across many Durable Objects that never talk to each other. `SHARD_HEX_CHARS` sets the split: `0` is one object, `1` is 16, and `2` is 256.
 
-**Sharding hurts at low traffic.** With 256 objects, nearly every spend reaches a Durable Object that hasn't run recently. The p50 Worker time went from 41 ms to 258 ms, and p95 went from 70 ms to 381 ms. Split the store only when one object can't keep up with writes.
+**Over-sharding pays cold-start cost at low traffic.** That is expected behavior for Durable Objects: with 256 shards and ~150 low-volume requests, nearly every spend hits a cold object, moving p50 Worker wall time from 41 ms to 258 ms (and p95 from 70 ms to 381 ms). Start with one object and grow the shard count only when single-object write throughput becomes the bottleneck.
 
 **Checking for replays first has a price.** Section 5.2.3.2 of the protocols draft looks up the nullifier before verifying the proof, and records the result after the refund. Following it exactly has two effects:
 
@@ -83,9 +82,9 @@ Each spend writes one row, keyed by `key_id:nullifier`. The row holds a SHA-256 
 
 When replays are rare and the Durable Object runs in another data center, verifying first and then writing once saves a call on every spend.
 
-## Measuring CPU inside a Worker
+## Measurement note
 
-In a deployed Worker, `performance.now()` didn't advance across `verifySpend`. The `x-moderator-verify-ms` header always read `0.0`, so the server's own timers measured only the Durable Object call. Use `$workers.cpuTimeMs` and `$workers.wallTimeMs` from Workers Observability for CPU and wall time.
+Cloudflare Workers intentionally [freezes timers during synchronous execution](https://developers.cloudflare.com/workers/runtime-apis/performance/) as a Spectre mitigation, so in-Worker `performance.now()` reads `0.0` across `verifySpend` and measures only Durable Object RPC wait time. All deployed CPU and wall-time figures above come from Workers Observability (`$workers.cpuTimeMs` and `$workers.wallTimeMs`).
 
 ## Poppy and MOLE together
 
@@ -130,7 +129,7 @@ Poppy and Web Bot Auth take 1681 of those bytes, and MOLE takes 1998. At `L = 32
 | `GET /config` | Returns the Moderator's public key `pk`, its `keyId` (a SHA-256 of the key), the `credentialContext`, `L`, the `cost` per request, and `maxTopUp`, which is 0 |
 | `POST /issue` with `redeem-0001=""` and `credential-request-0001` | Issues a credential with 10 credits in `Mole-Credential: response-0001`. Returns 400 if the key ID or the credential context doesn't match |
 | `POST /issue` with `recovery-0001` | Takes the 96-byte recovery handle: key ID, nullifier, and a SHA-256 of the presentation. Returns 200 with the recorded `update-0001`, or 404 with no `Mole-Credential` header if nothing matches (HTTP transport, Section 6.4) |
-| `GET /resource` with no credential | Returns the public response with `WWW-Authenticate: Mole challenge-0001`. The challenge asks for 1 credit with no top-up, and binds the method, origin, and path |
+| `GET /resource` with no credential | Returns the public response with `WWW-Authenticate: Mole challenge-0001`. The challenge asks for 1 credit with no top-up, and binds `METHOD origin+path` (no nonce or time window, so an intercepted presentation stays valid until spent or the context rotates; Section 5.2.3.1 permits adding a time window or nonce) |
 | `GET /resource` with `presentation-0001` | Verifies the spend against a SHA-256 of the challenge, records it, and returns the refund in `Mole-Credential: update-0001` |
 
 How `/resource` answers a presentation:
@@ -141,4 +140,4 @@ How `/resource` answers a presentation:
 | The exact same presentation again | 409, with the recorded refund and no new verification |
 | Different bytes for a nullifier already recorded | 401 |
 | An amount that doesn't match the challenge | 403 |
-| A valid spend with `?abuse=1` | 403, with an empty refund that retires the credential |
+| A valid spend with `?abuse=1` | 403, with an empty refund that retires the credential (demo trigger only: query strings are not covered by `request_context`) |

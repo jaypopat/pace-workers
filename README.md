@@ -1,23 +1,23 @@
 # pace-workers
 
-**Rate-limit AI agents without knowing who is behind them.**
+**MOLE / EC-ACT on Cloudflare Workers: CPU cost, Durable Object storage trade-offs, and Poppy 1.0 interop findings.**
 
-A working implementation of anonymous credits for AI agents, from the IETF [PACE](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/) and [MOLE](https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/) drafts, running on Cloudflare Workers.
+An implementation report and prototype of the Moderator side of the IETF [PACE](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-capacity-management/) and [MOLE](https://datatracker.ietf.org/doc/draft-jms-mole-http-transport/) drafts (`act-ts` EC-ACT over HTTP, SQLite Durable Object nullifiers), plus an interop probe against a real [Poppy 1.0](https://github.com/descope/poppy-agent) agent SDK.
 
-**Live demo: [pace-moderator.incident-agent.workers.dev](https://pace-moderator.incident-agent.workers.dev)**. Your browser makes real zero-knowledge proofs against the live Worker.
+**Live demo: [pace.jaypopat.me](https://pace.jaypopat.me)**. Your browser runs real zero-knowledge spend proofs against the deployed Moderator Worker.
 
 ![The demo page comparing an API key with anonymous credits](docs/demo.png)
 
-## The idea
+## What this tests
 
-Websites are starting to let people's AI agents in, and they need to limit how much each agent does. The usual tool is an API key, but a key identifies the agent on every request.
+In the MOLE architecture, an **Anchor** gates who gets credentials, and a **Moderator** enforces per-credential spend limits without learning which credential is presented. This repo implements only the Moderator so we can measure real Workers CPU, Durable Object layout trade-offs, and composition with Poppy 1.0. Because there is no Anchor here, issuance is open and this prototype is not a standalone rate limiter.
 
-|  | API key | Anonymous credits |
+| Protocol property (with an Anchor in front) | API key | Anonymous credits (EC-ACT) |
 | --- | --- | --- |
-| Each request carries | The same ID | A fresh proof |
-| The site can link requests | Yes, into a profile | No |
-| The site can limit usage | Yes | Yes, one credit per request |
-| The site can cut off abuse | Yes | Yes, without learning who it was |
+| Each request carries | The same ID | A fresh zero-knowledge proof |
+| The site can link requests via the credential | Yes | No |
+| The site can cap spends per credential | Yes | Yes, one credit per request |
+| The site can retire an abusive credential | Yes | Yes, by withholding the refund |
 
 ## How it works
 
@@ -34,25 +34,24 @@ Nullifiers live in a Durable Object backed by SQLite.
 
 | What | Result |
 | --- | --- |
-| CPU per spend on Workers | 18 ms median, 26 ms at p95. The Free plan allows 10 ms. |
-| Where that CPU goes | About 240 WebCrypto calls per spend, mostly checking the proof |
-| One Durable Object vs 256 | 41 ms vs 258 ms median Worker time at low traffic |
-| Checking for replays first | A replay costs 1 ms instead of 25 ms, but every normal spend gets 21 ms slower |
-| `performance.now()` during crypto | Reads 0 ms inside a Worker. Use Workers Observability instead. |
-| With a [Poppy](https://github.com/descope/poppy-agent) agent | Both need the `Authorization` header, and the credit overwrites the login token. Headers reach 3.7 KB per request. |
+| CPU per spend on Workers | 18 ms p50, 26 ms p95 (n = 112). Exceeds the Workers Free plan's 10 ms limit. |
+| Where that CPU goes | 242 WebCrypto calls per spend at `L = 8` (226 in `verifySpend`), scaling linearly to 706 calls at `L = 32` |
+| Checking for replays first (§5.2.3.2) | Drops replay 409 CPU from 25 ms to 1 ms (p50/p95 1 ms, n = 36), but adds a second Durable Object RPC (+21 ms p50 wall time on every fresh spend) |
+| Over-sharding at low traffic | 256 Durable Object shards incur cold starts on almost every spend (258 ms vs 41 ms p50 wall time for 1 object) |
+| With a [Poppy 1.0](https://github.com/descope/poppy-agent) agent | Signed-in `Authorization` collides with Bearer tokens (breaking `ath` and RFC 9421 signatures), `scopesNeeded()` misreads MOLE 401s as OAuth sign-in, and headers reach 3.7 KB (`L = 8`) to 7.8 KB (`L = 32`) |
 
-Poppy also sends the same per-site user ID on every request, which links spends that MOLE keeps apart. Chris Wood raised the header clash in [MOLE #186](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/186). `scripts/poppy-probe.ts` reproduces it with the real Poppy SDK.
+Poppy also sends the same per-site `sub` on every request, which links spends that MOLE keeps apart. Chris Wood raised the `Authorization` collision in [MOLE #186](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/186). `scripts/poppy-probe.ts` reproduces these behaviors with the real Poppy SDK.
 
-Full numbers, method, and the endpoint reference: [docs/findings.md](docs/findings.md).
+Full numbers, methodology, and endpoint reference: [docs/findings.md](docs/findings.md).
 
 ## Not real yet
 
-- **Anyone can get credits.** The drafts give that job to an Anchor, which decides who gets credits and how many. There's no Anchor here.
-- **The demo flags its own abuse** with `?abuse=1`. A real site would make that call.
-- **A proof covers the method and path,** not the query string or the body.
-- **Nothing expires.** Spend records stay forever, and there's one signing key with no rotation.
-- **Getting credits could be linked across Moderators** ([MOLE #182](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/182)).
-- **IP addresses and cookies** can still link requests. MOLE only removes the link inside the protocol.
+- **No Anchor.** Anyone can call `POST /issue` as often as they like (`redeem-0001=""`), so this prototype does not limit total volume per caller or stop an abuser from issuing a fresh credential.
+- **No nonce or time window in `request_context`.** Section 5.2.3.1 of the protocols draft allows a stateless time window or nonce; this prototype binds only `METHOD origin+path`, so a captured presentation remains valid until spent or the credential context rotates.
+- **`?abuse=1` sits outside the proof.** Because the query string is not bound in `request_context`, an intermediary able to rewrite the URL could append `?abuse=1` and end a holder's chain. Fine for a demo; a real site decides abuse internally.
+- **Nothing expires.** Spend records stay forever, and there is one signing key with no rotation.
+- **Issuance redemptions are linkable across Moderators** until late binding exists ([MOLE #182](https://github.com/Moderation-of-unLinkable-Endorsements/internet-drafts/issues/182)).
+- **IP addresses and cookies** can still link requests outside the protocol.
 - **The crypto library is experimental** and unaudited.
 
 ## Run it
